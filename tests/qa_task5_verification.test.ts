@@ -13,7 +13,7 @@ import {
   projectWorldToScreen,
   type TrackerDisplacementParams,
 } from '../src/overlays/trackerDisplacement';
-import { MAX_YAW, MAX_PITCH, MODE_INDICES, COLOR_MODE_INDICES } from '../src/engine/engine';
+import { MAX_PITCH, MODE_INDICES, COLOR_MODE_INDICES } from '../src/engine/engine';
 import { PAN_ELIGIBLE_MODES } from '../src/ui/gestures';
 
 interface TestResult {
@@ -121,20 +121,19 @@ console.log('\n=== SECTION 2: CAMERA CONTROLS & GESTURES VERIFICATION ===');
 const gesturesSrc = fs.readFileSync('src/ui/gestures.ts', 'utf-8');
 const engineSrc = fs.readFileSync('src/engine/engine.ts', 'utf-8');
 
-// 2.1 Spherical Orbit Yaw/Pitch Clamping
-const maxYawDeg = Math.round((MAX_YAW * 180) / Math.PI);
+// 2.1 Spherical Orbit Yaw/Pitch Clamping (Unbounded Yaw, MAX_PITCH 85°)
 const maxPitchDeg = Math.round((MAX_PITCH * 180) / Math.PI);
 assert(
   'Camera & Gestures',
-  'Spherical Orbit Limits (MAX_YAW 70°, MAX_PITCH 45°)',
-  maxYawDeg === 70 && maxPitchDeg === 45,
-  `MAX_YAW is ${maxYawDeg}° and MAX_PITCH is ${maxPitchDeg}° with clamp`
+  'Spherical Orbit Limits (Unbounded Yaw, MAX_PITCH 85°)',
+  maxPitchDeg === 85,
+  `Yaw is unbounded and MAX_PITCH is ${maxPitchDeg}° with clamp`
 );
 
 // Test orbit clamping logic
 function simulateOrbit(initialYaw: number, initialPitch: number, dx: number, dy: number) {
-  const yaw = THREE.MathUtils.clamp(initialYaw - dx * 0.005, -MAX_YAW, MAX_YAW);
-  const pitch = THREE.MathUtils.clamp(initialPitch + dy * 0.005, -MAX_PITCH, MAX_PITCH);
+  const yaw = initialYaw - dx * 0.006;
+  const pitch = THREE.MathUtils.clamp(initialPitch + dy * 0.006, -MAX_PITCH, MAX_PITCH);
   return { yaw, pitch };
 }
 const orbitClampedMax = simulateOrbit(0, 0, -10000, 10000);
@@ -142,11 +141,11 @@ const orbitClampedMin = simulateOrbit(0, 0, 10000, -10000);
 assert(
   'Camera & Gestures',
   'Orbit Clamp Boundary Verification',
-  Math.abs(orbitClampedMax.yaw - MAX_YAW) < 1e-6 &&
+  orbitClampedMax.yaw > Math.PI * 2 &&
   Math.abs(orbitClampedMax.pitch - MAX_PITCH) < 1e-6 &&
-  Math.abs(orbitClampedMin.yaw - (-MAX_YAW)) < 1e-6 &&
+  orbitClampedMin.yaw < -Math.PI * 2 &&
   Math.abs(orbitClampedMin.pitch - (-MAX_PITCH)) < 1e-6,
-  'Yaw and pitch clamp strictly to [-70°, 70°] and [-45°, 45°]'
+  'Yaw is unbounded and pitch clamps strictly to [-85°, 85°]'
 );
 
 // 2.2 Pan Modifiers

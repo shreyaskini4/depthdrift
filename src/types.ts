@@ -44,6 +44,13 @@ export interface BloomSettings {
   threshold: number;
 }
 
+export interface GradeSettings {
+  mix: number;
+  a: string;
+  b: string;
+  c: string;
+}
+
 export interface OverlaySettings {
   /** Active overlays toggled on/off */
   active: Record<OverlayName, boolean>;
@@ -94,6 +101,8 @@ export interface ParticleSettings {
   dof: DofSettings;
   /** Bloom post-processing settings */
   bloom: BloomSettings;
+  /** Optional 3-stop colour grade */
+  grade?: GradeSettings;
   /** Device tilt-to-look parallax toggle */
   tiltToLook?: boolean;
   /** Depth estimation model variant */
@@ -126,6 +135,7 @@ export interface Look {
   depth: DepthTuningSettings;
   dof: DofSettings;
   bloom: BloomSettings;
+  grade?: GradeSettings;
   view: { zoom: number; panX: number; panY: number; yaw: number; pitch: number };
 }
 
@@ -212,6 +222,7 @@ export interface EngineRenderState {
   drift?: { pos: number; angleDeg: number; feather: number };
   driftBar?: DriftBar;
   debug?: boolean;
+  alphaNorm?: number;
   contentCenter?: { x: number; y: number };
   depth?: DepthTuningSettings;
 }
@@ -317,8 +328,9 @@ export interface ParticleEngine {
   panByPixels(dx: number, dy: number): void;
   orbitByPixels(dx: number, dy: number): void;
   burstAt(x: number, y: number): void;
-  screenToWorld(x: number, y: number): Vector2;
+  screenToWorld(x: number, y: number): Vector2 | null;
   resetView(): void;
+  flipView?(): void;
   getView(): { zoom: number; panX: number; panY: number; yaw: number; pitch: number };
   setDrift(partial: Partial<{ pos: number; angleDeg: number; feather: number }>): void;
   getDrift(): { pos: number; angleDeg: number; feather: number };

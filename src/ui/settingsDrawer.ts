@@ -12,6 +12,7 @@ import {
   renderFocusGlowSection,
   syncFocusGlowSection,
 } from './sections/focusGlowSection';
+import { bindGradeSection, renderGradeSection, syncGradeSection } from './sections/gradeSection';
 import { ModelSection } from './sections/modelSection';
 import { bindTiltSection, renderTiltSection, syncTiltSection } from './sections/tiltSection';
 
@@ -285,6 +286,7 @@ export class SettingsDrawer {
     this.setSlider('#slider-scan-speed', '#val-scan-speed', ov.scanSpeed, `${ov.scanSpeed.toFixed(2)}x`);
     this.setSlider('#slider-trail-fade', '#val-trail-fade', ov.trailFade, ov.trailFade.toFixed(2));
     syncDepthSection(this.container, s.depth);
+    syncGradeSection(this.container, s.grade);
     syncFocusGlowSection(this.container, s.dof, s.bloom, this.clickToFocus);
     syncTiltSection(this.container, !!s.tiltToLook);
 
@@ -342,7 +344,7 @@ export class SettingsDrawer {
         <div class="settings-section">
           <h3 class="section-title">Look</h3>
 
-          <!-- Intensity Slider (0.5 to 2.0) -->
+          <!-- Intensity Slider (0.5 to 1.8) -->
           <div class="setting-item">
             <div class="setting-label-row">
               <label for="slider-intensity">Intensity</label>
@@ -352,14 +354,14 @@ export class SettingsDrawer {
               type="range"
               id="slider-intensity"
               min="0.5"
-              max="2.0"
+              max="1.8"
               step="0.05"
               value="${s.intensity}"
               class="range-slider"
             />
           </div>
 
-          <!-- Point Size Slider (0.6 to 3.0) -->
+          <!-- Point Size Slider (0.6 to 2.4) -->
           <div class="setting-item">
             <div class="setting-label-row">
               <label for="slider-point-size">Point size</label>
@@ -369,7 +371,7 @@ export class SettingsDrawer {
               type="range"
               id="slider-point-size"
               min="0.6"
-              max="3.0"
+              max="2.4"
               step="0.1"
               value="${s.pointSize}"
               class="range-slider"
@@ -397,6 +399,8 @@ export class SettingsDrawer {
             </div>
           </div>
         </div>
+
+        ${renderGradeSection(s.grade)}
 
         <!-- Section: Motion -->
         <div class="settings-section">
@@ -883,6 +887,12 @@ export class SettingsDrawer {
         this.options.onSettingsChange({ depth: this.settings.depth });
       }
     );
+
+    bindGradeSection(this.container, (partial) => {
+      const base = this.settings.grade ?? { mix: 0, a: '#050506', b: '#808080', c: '#ffffff' };
+      this.settings.grade = { ...base, ...partial };
+      this.options.onSettingsChange({ grade: this.settings.grade });
+    });
 
     bindFocusGlowSection(
       this.container,

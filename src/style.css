@@ -2011,6 +2011,39 @@ textarea:focus-visible,
   color: var(--ink);
 }
 
+.grade-color-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-2);
+}
+
+.grade-color-stop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  cursor: pointer;
+}
+
+.grade-color-label {
+  font-size: 11px;
+  color: var(--ink-dim);
+}
+
+.grade-color-input {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
 /* Range Slider Styling */
 .range-slider {
   -webkit-appearance: none;

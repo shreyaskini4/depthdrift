@@ -10,14 +10,19 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type {
   AudioFrameData,
+  BloomSettings,
   ColorMode,
   DepthResult,
+  DepthTuningSettings,
+  DofSettings,
   DriftBar,
   EngineRenderState,
+  GradeSettings,
   Look,
   LookApplyOptions,
   ModeName,
   OfflineRenderOptions,
+  OverlaySettings,
   ParticleEngine,
   ParticleSettings,
   PointCloudData,
@@ -57,10 +62,81 @@ export const COLOR_MODE_INDICES: Record<ColorMode, number> = {
   ON_WHITE: 2,
 };
 
-export const MAX_YAW = (Math.PI * 70) / 180;
-export const MAX_PITCH = (Math.PI * 45) / 180;
+export const MAX_PITCH = (Math.PI * 85) / 180; // ~1.4835 rad (±85 deg)
 export const MIN_ZOOM = 0.5;
 export const MAX_ZOOM = 12.0;
+const MAX_TILT_YAW = (Math.PI * 35) / 180;
+
+// Calibrated so DEFAULT settings (450k pts, pointSize 1.0, intensity 1.35, zoom 1.0,
+// imageAspect 1.0) at 1920x917 yield coverage * intensity = 2.387414 -> alphaNorm = 1.0.
+const EXPOSURE_CAL = 2.387413891176473;
+
+function finiteClamp(value: unknown, min: number, max: number, fallback: number): number {
+  const num = typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+  return THREE.MathUtils.clamp(num, min, max);
+}
+
+const DEFAULT_GRADE: GradeSettings = {
+  mix: 0,
+  a: '#050506',
+  b: '#808080',
+  c: '#ffffff',
+};
+
+function normalizeHex(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
+function setVec3FromHex(target: THREE.Vector3, hex: string): THREE.Vector3 {
+  const clean = hex.startsWith('#') ? hex.slice(1) : hex;
+  const num = parseInt(clean, 16);
+  if (Number.isNaN(num)) return target;
+  target.set(((num >> 16) & 0xff) / 255, ((num >> 8) & 0xff) / 255, (num & 0xff) / 255);
+  return target;
+}
+
+const DEFAULT_LOOK: Look = {
+  v: 1,
+  mode: 'DRIFT',
+  colorMode: 'TRUE',
+  intensity: 1.35,
+  pointSize: 1.0,
+  depthScale: 0.3,
+  noiseSpeed: 0.6,
+  noiseFrequency: 1.2,
+  noiseStrength: 0.8,
+  splashStrength: 1.5,
+  overlays: {
+    active: {
+      LINKS: false,
+      TRACKERS: true,
+      SCAN: false,
+      TRAILS: false,
+      MARKS: true,
+      DRAW: false,
+    },
+    lineWeight: 1.0,
+    trackerDensity: 0.5,
+    linkDistanceThreshold: 0.05,
+    scanSpeed: 1.0,
+    trailFade: 0.15,
+    cropMarks: true,
+  },
+  drift: { x: 0.65, y: 0, feather: 0.35 },
+  depth: { gamma: 1, contrast: 1, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.4 },
+  dof: { amount: 0, focus: 0.5, range: 0.12 },
+  bloom: { enabled: false, strength: 0.6, threshold: 0.6 },
+  grade: { ...DEFAULT_GRADE },
+  view: { zoom: 1.0, panX: 0, panY: 0, yaw: 0, pitch: 0 },
+};
+
+function wrapAngle(angle: number): number {
+  let wrapped = (((angle + Math.PI) % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+  if (wrapped <= -Math.PI) wrapped += 2 * Math.PI;
+  return wrapped;
+}
 
 export class ThreeParticleEngine implements ParticleEngine {
   public readonly canvas: HTMLCanvasElement;
@@ -123,6 +199,7 @@ export class ThreeParticleEngine implements ParticleEngine {
   private imageAspect: number = 1.0;
   private baseCamZ = 2.0;
   private travelBlend: number = 0;
+  private alphaNorm: number = 1.0;
 
   // Spherical orbit, pan, and zoom state
   private view = {
@@ -147,6 +224,9 @@ export class ThreeParticleEngine implements ParticleEngine {
   private lastTime: number = -1;
   private latestRenderState: EngineRenderState | null = null;
   private tempVec = new THREE.Vector3();
+  private tempRay = new THREE.Ray();
+  private tempHit = new THREE.Vector3();
+  private readonly zPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
   private tempDriftAxis = new THREE.Vector2(1, 0);
 
   // Drift state
@@ -223,6 +303,12 @@ export class ThreeParticleEngine implements ParticleEngine {
         strength: initialSettings?.bloom?.strength ?? 0.6,
         threshold: initialSettings?.bloom?.threshold ?? 0.6,
       },
+      grade: {
+        mix: finiteClamp(initialSettings?.grade?.mix, 0.0, 1.0, DEFAULT_GRADE.mix),
+        a: normalizeHex(initialSettings?.grade?.a, DEFAULT_GRADE.a),
+        b: normalizeHex(initialSettings?.grade?.b, DEFAULT_GRADE.b),
+        c: normalizeHex(initialSettings?.grade?.c, DEFAULT_GRADE.c),
+      },
       tiltToLook: initialSettings?.tiltToLook ?? false,
       modelId: initialSettings?.modelId ?? 'v2-small',
       debug: isDebug,
@@ -248,6 +334,8 @@ export class ThreeParticleEngine implements ParticleEngine {
       depth: true,
       preserveDrawingBuffer: true,
     });
+    this.renderer.toneMapping = THREE.NoToneMapping;
+    this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
     this.renderer.setPixelRatio(this.dpr);
     this.renderer.setSize(this.width, this.height, false);
 
@@ -323,10 +411,15 @@ export class ThreeParticleEngine implements ParticleEngine {
         uFocus: { value: this.settings.dof.focus },
         uFocusRange: { value: this.settings.dof.range },
         uDofAmount: { value: this.settings.dof.amount },
+        uAlphaNorm: { value: 1.0 },
         uAudioBass: { value: 0.0 },
         uAudioMid: { value: 0.0 },
         uAudioTreble: { value: 0.0 },
         uBeat: { value: 0.0 },
+        uGradA: { value: setVec3FromHex(new THREE.Vector3(), this.settings.grade?.a ?? DEFAULT_GRADE.a) },
+        uGradB: { value: setVec3FromHex(new THREE.Vector3(), this.settings.grade?.b ?? DEFAULT_GRADE.b) },
+        uGradC: { value: setVec3FromHex(new THREE.Vector3(), this.settings.grade?.c ?? DEFAULT_GRADE.c) },
+        uGradMix: { value: this.settings.grade?.mix ?? DEFAULT_GRADE.mix },
       },
       transparent: true,
       depthTest: false,
@@ -373,10 +466,22 @@ export class ThreeParticleEngine implements ParticleEngine {
 
   private updateClearColor(colorMode: ColorMode): void {
     if (colorMode === 'ON_WHITE') {
-      this.renderer.setClearColor(0xfcfcfd, 1.0);
+      const white = new THREE.Color().setRGB(
+        0xfc / 255,
+        0xfc / 255,
+        0xfd / 255,
+        THREE.LinearSRGBColorSpace
+      );
+      this.renderer.setClearColor(white, 1.0);
       this.material.blending = THREE.NormalBlending;
     } else {
-      this.renderer.setClearColor(0x050506, 1.0);
+      const dark = new THREE.Color().setRGB(
+        0x05 / 255,
+        0x05 / 255,
+        0x06 / 255,
+        THREE.LinearSRGBColorSpace
+      );
+      this.renderer.setClearColor(dark, 1.0);
       this.material.blending = THREE.CustomBlending;
       this.material.blendSrc = THREE.SrcAlphaFactor;
       this.material.blendDst = THREE.OneFactor;
@@ -572,18 +677,18 @@ export class ThreeParticleEngine implements ParticleEngine {
       }
 
       if (settings.pointSize !== undefined) {
-        this.settings.pointSize = settings.pointSize;
-        this.material.uniforms.uPointSize.value = settings.pointSize;
+        this.settings.pointSize = finiteClamp(settings.pointSize, 0.6, 2.4, this.settings.pointSize);
+        this.material.uniforms.uPointSize.value = this.settings.pointSize;
       }
 
       if (settings.depthScale !== undefined) {
-        this.settings.depthScale = settings.depthScale;
-        this.material.uniforms.uDepthScale.value = settings.depthScale;
+        this.settings.depthScale = finiteClamp(settings.depthScale, 0.0, 1.0, this.settings.depthScale);
+        this.material.uniforms.uDepthScale.value = this.settings.depthScale;
       }
 
       if (settings.intensity !== undefined) {
-        this.settings.intensity = settings.intensity;
-        this.material.uniforms.uIntensity.value = settings.intensity;
+        this.settings.intensity = finiteClamp(settings.intensity, 0.5, 1.8, this.settings.intensity);
+        this.material.uniforms.uIntensity.value = this.settings.intensity;
       }
 
       if (settings.quality !== undefined) {
@@ -597,23 +702,23 @@ export class ThreeParticleEngine implements ParticleEngine {
       }
 
       if (settings.noiseSpeed !== undefined) {
-        this.settings.noiseSpeed = settings.noiseSpeed;
-        this.material.uniforms.uNoiseSpeed.value = settings.noiseSpeed;
+        this.settings.noiseSpeed = finiteClamp(settings.noiseSpeed, 0.0, 2.5, this.settings.noiseSpeed);
+        this.material.uniforms.uNoiseSpeed.value = this.settings.noiseSpeed;
       }
 
       if (settings.noiseFrequency !== undefined) {
-        this.settings.noiseFrequency = settings.noiseFrequency;
-        this.material.uniforms.uNoiseFrequency.value = settings.noiseFrequency;
+        this.settings.noiseFrequency = finiteClamp(settings.noiseFrequency, 0.1, 5.0, this.settings.noiseFrequency);
+        this.material.uniforms.uNoiseFrequency.value = this.settings.noiseFrequency;
       }
 
       if (settings.noiseStrength !== undefined) {
-        this.settings.noiseStrength = settings.noiseStrength;
-        this.material.uniforms.uNoiseStrength.value = settings.noiseStrength;
+        this.settings.noiseStrength = finiteClamp(settings.noiseStrength, 0.0, 3.0, this.settings.noiseStrength);
+        this.material.uniforms.uNoiseStrength.value = this.settings.noiseStrength;
       }
 
       if (settings.splashStrength !== undefined) {
-        this.settings.splashStrength = settings.splashStrength;
-        this.material.uniforms.uSplashStrength.value = settings.splashStrength;
+        this.settings.splashStrength = finiteClamp(settings.splashStrength, 0.2, 4.0, this.settings.splashStrength);
+        this.material.uniforms.uSplashStrength.value = this.settings.splashStrength;
       }
 
       if (settings.mode !== undefined && settings.mode !== this.settings.mode) {
@@ -671,15 +776,40 @@ export class ThreeParticleEngine implements ParticleEngine {
         }
       }
 
+      if (settings.grade !== undefined) {
+        const cur = this.settings.grade ?? DEFAULT_GRADE;
+        const next: GradeSettings = {
+          mix: finiteClamp(settings.grade.mix, 0.0, 1.0, cur.mix),
+          a: normalizeHex(settings.grade.a, cur.a),
+          b: normalizeHex(settings.grade.b, cur.b),
+          c: normalizeHex(settings.grade.c, cur.c),
+        };
+        this.settings.grade = next;
+        setVec3FromHex(this.material.uniforms.uGradA.value, next.a);
+        setVec3FromHex(this.material.uniforms.uGradB.value, next.b);
+        setVec3FromHex(this.material.uniforms.uGradC.value, next.c);
+        this.material.uniforms.uGradMix.value = next.mix;
+      }
+
       if (settings.dof !== undefined) {
-        this.settings.dof = { ...this.settings.dof, ...settings.dof };
+        const mergedDof = { ...this.settings.dof, ...settings.dof };
+        this.settings.dof = {
+          amount: finiteClamp(mergedDof.amount, 0.0, 0.7, this.settings.dof.amount),
+          focus: finiteClamp(mergedDof.focus, 0.0, 1.0, this.settings.dof.focus),
+          range: finiteClamp(mergedDof.range, 0.02, 0.5, this.settings.dof.range),
+        };
         this.material.uniforms.uFocus.value = this.settings.dof.focus;
         this.material.uniforms.uFocusRange.value = this.settings.dof.range;
         this.material.uniforms.uDofAmount.value = this.settings.dof.amount;
       }
 
       if (settings.bloom !== undefined) {
-        this.settings.bloom = { ...this.settings.bloom, ...settings.bloom };
+        const mergedBloom = { ...this.settings.bloom, ...settings.bloom };
+        this.settings.bloom = {
+          enabled: !!mergedBloom.enabled,
+          strength: finiteClamp(mergedBloom.strength, 0.0, 0.9, this.settings.bloom.strength),
+          threshold: finiteClamp(mergedBloom.threshold, 0.4, 0.95, this.settings.bloom.threshold),
+        };
       }
 
       if (settings.tiltToLook !== undefined) {
@@ -776,50 +906,110 @@ export class ThreeParticleEngine implements ParticleEngine {
       depth: s.depth,
       dof: s.dof,
       bloom: s.bloom,
+      grade: s.grade ? { ...s.grade } : { ...DEFAULT_GRADE },
       view: v,
     };
   }
 
   public applyLook(look: Look, options?: LookApplyOptions): void {
+    const base = DEFAULT_LOOK;
+    const rawOverlays = look.overlays;
+    const overlays: OverlaySettings = {
+      active: {
+        ...base.overlays.active,
+        ...(rawOverlays?.active ?? {}),
+      },
+      lineWeight: finiteClamp(rawOverlays?.lineWeight, 0.5, 4.0, base.overlays.lineWeight),
+      trackerDensity: finiteClamp(rawOverlays?.trackerDensity, 0.1, 1.0, base.overlays.trackerDensity),
+      linkDistanceThreshold: finiteClamp(
+        rawOverlays?.linkDistanceThreshold,
+        0.01,
+        0.15,
+        base.overlays.linkDistanceThreshold
+      ),
+      scanSpeed: finiteClamp(rawOverlays?.scanSpeed, 0.2, 3.0, base.overlays.scanSpeed),
+      trailFade: finiteClamp(rawOverlays?.trailFade, 0.05, 0.5, base.overlays.trailFade),
+      cropMarks:
+        typeof rawOverlays?.cropMarks === 'boolean'
+          ? rawOverlays.cropMarks
+          : base.overlays.cropMarks,
+    };
+
+    const nearClip = finiteClamp(look.depth?.nearClip, 0.0, 0.95, base.depth.nearClip);
+    const farClip = finiteClamp(
+      look.depth?.farClip,
+      Math.min(1.0, nearClip + 0.05),
+      1.0,
+      base.depth.farClip
+    );
+    const depth: DepthTuningSettings = {
+      gamma: finiteClamp(look.depth?.gamma, 0.2, 3.0, base.depth.gamma),
+      contrast: finiteClamp(look.depth?.contrast, 0.2, 3.0, base.depth.contrast),
+      nearClip,
+      farClip,
+      invert: typeof look.depth?.invert === 'boolean' ? look.depth.invert : base.depth.invert,
+      edgeSmooth: finiteClamp(look.depth?.edgeSmooth, 0.0, 1.0, base.depth.edgeSmooth),
+    };
+
+    const dof: DofSettings = {
+      amount: finiteClamp(look.dof?.amount, 0.0, 0.7, base.dof.amount),
+      focus: finiteClamp(look.dof?.focus, 0.0, 1.0, base.dof.focus),
+      range: finiteClamp(look.dof?.range, 0.02, 0.5, base.dof.range),
+    };
+
+    const bloom: BloomSettings = {
+      enabled:
+        typeof look.bloom?.enabled === 'boolean' ? look.bloom.enabled : base.bloom.enabled,
+      strength: finiteClamp(look.bloom?.strength, 0.0, 0.9, base.bloom.strength),
+      threshold: finiteClamp(look.bloom?.threshold, 0.4, 0.95, base.bloom.threshold),
+    };
+
+    const baseGrade = base.grade ?? DEFAULT_GRADE;
+    const grade: GradeSettings = {
+      mix: finiteClamp(look.grade?.mix, 0.0, 1.0, baseGrade.mix),
+      a: normalizeHex(look.grade?.a, baseGrade.a),
+      b: normalizeHex(look.grade?.b, baseGrade.b),
+      c: normalizeHex(look.grade?.c, baseGrade.c),
+    };
+
     this.setSettings({
-      mode: look.mode,
-      colorMode: look.colorMode,
-      intensity: look.intensity,
-      pointSize: look.pointSize,
-      depthScale: look.depthScale,
-      noiseSpeed: look.noiseSpeed,
-      noiseFrequency: look.noiseFrequency,
-      noiseStrength: look.noiseStrength,
-      splashStrength: look.splashStrength,
-      overlays: look.overlays,
-      depth: look.depth,
-      dof: look.dof,
-      bloom: look.bloom,
+      mode: look.mode ?? base.mode,
+      colorMode: look.colorMode ?? base.colorMode,
+      intensity: finiteClamp(look.intensity, 0.5, 1.8, base.intensity),
+      pointSize: finiteClamp(look.pointSize, 0.6, 2.4, base.pointSize),
+      depthScale: finiteClamp(look.depthScale, 0.0, 1.0, base.depthScale),
+      noiseSpeed: finiteClamp(look.noiseSpeed, 0.0, 2.5, base.noiseSpeed),
+      noiseFrequency: finiteClamp(look.noiseFrequency, 0.1, 5.0, base.noiseFrequency),
+      noiseStrength: finiteClamp(look.noiseStrength, 0.0, 3.0, base.noiseStrength),
+      splashStrength: finiteClamp(look.splashStrength, 0.2, 4.0, base.splashStrength),
+      overlays,
+      depth,
+      dof,
+      bloom,
+      grade,
     });
 
-    if (look.drift) {
-      this.setDrift({
-        pos: look.drift.x,
-        angleDeg: look.drift.y,
-        feather: look.drift.feather,
-      });
-    }
+    const drift = {
+      pos: finiteClamp(look.drift?.x, 0.0, 1.0, base.drift.x),
+      angleDeg: finiteClamp(look.drift?.y, -360, 360, base.drift.y),
+      feather: finiteClamp(look.drift?.feather, 0.01, 2.0, base.drift.feather),
+    };
+    this.setDrift(drift);
 
-    if (look.view) {
-      this.view.zoomT = THREE.MathUtils.clamp(look.view.zoom, MIN_ZOOM, MAX_ZOOM);
-      this.view.yawT = THREE.MathUtils.clamp(look.view.yaw, -MAX_YAW, MAX_YAW);
-      this.view.pitchT = THREE.MathUtils.clamp(look.view.pitch, -MAX_PITCH, MAX_PITCH);
-      this.view.panTX = look.view.panX;
-      this.view.panTY = look.view.panY;
-      this.clampPan();
+    const view = look.view ?? base.view;
+    this.view.zoomT = finiteClamp(view.zoom, MIN_ZOOM, MAX_ZOOM, base.view.zoom);
+    this.view.yawT = Number.isFinite(view.yaw) ? view.yaw : base.view.yaw;
+    this.view.pitchT = finiteClamp(view.pitch, -MAX_PITCH, MAX_PITCH, base.view.pitch);
+    this.view.panTX = Number.isFinite(view.panX) ? view.panX : base.view.panX;
+    this.view.panTY = Number.isFinite(view.panY) ? view.panY : base.view.panY;
+    this.clampPan();
 
-      if (!options?.animate) {
-        this.view.zoom = this.view.zoomT;
-        this.view.yaw = this.view.yawT;
-        this.view.pitch = this.view.pitchT;
-        this.view.panX = this.view.panTX;
-        this.view.panY = this.view.panTY;
-      }
+    if (!options?.animate) {
+      this.view.zoom = this.view.zoomT;
+      this.view.yaw = this.view.yawT;
+      this.view.pitch = this.view.pitchT;
+      this.view.panX = this.view.panTX;
+      this.view.panY = this.view.panTY;
     }
   }
 
@@ -855,7 +1045,7 @@ export class ThreeParticleEngine implements ParticleEngine {
     }
   }
 
-  public screenToWorld(x: number, y: number): THREE.Vector2 {
+  public screenToWorld(x: number, y: number): THREE.Vector2 | null {
     let px = x;
     let py = y;
     if (typeof this.canvas?.getBoundingClientRect === 'function') {
@@ -876,12 +1066,14 @@ export class ThreeParticleEngine implements ParticleEngine {
 
     this.camera.updateMatrixWorld();
     this.tempVec.set(ndcX, ndcY, 0.5).unproject(this.camera);
-    const dir = this.tempVec.sub(this.camera.position).normalize();
-    const distance = Math.abs(dir.z) > 1e-6 ? -this.camera.position.z / dir.z : 0;
-    const worldX = this.camera.position.x + dir.x * distance;
-    const worldY = this.camera.position.y + dir.y * distance;
+    this.tempRay.set(
+      this.camera.position,
+      this.tempVec.sub(this.camera.position).normalize()
+    );
+    const hit = this.tempRay.intersectPlane(this.zPlane, this.tempHit);
+    if (!hit) return null;
 
-    return new THREE.Vector2(worldX, worldY);
+    return new THREE.Vector2(hit.x, hit.y);
   }
 
   public setDrift(partial: Partial<{ pos: number; angleDeg: number; feather: number }>): void {
@@ -902,6 +1094,7 @@ export class ThreeParticleEngine implements ParticleEngine {
 
   public setDriftFromScreen(x: number, y: number): void {
     const w = this.screenToWorld(x, y);
+    if (!w) return;
     const a = THREE.MathUtils.degToRad(this.drift.angleDeg);
     const axis = new THREE.Vector2(Math.cos(a), Math.sin(a));
     const half = 0.5 * (Math.abs(axis.x) * this.imageAspect + Math.abs(axis.y));
@@ -958,6 +1151,7 @@ export class ThreeParticleEngine implements ParticleEngine {
 
   public burstAt(x: number, y: number): void {
     const world = this.screenToWorld(x, y);
+    if (!world) return;
     this.triggerBurst(world.x, world.y);
   }
 
@@ -968,6 +1162,7 @@ export class ThreeParticleEngine implements ParticleEngine {
     this.pointerState.isDown = isDown;
 
     const world = this.screenToWorld(x, y);
+    if (!world) return;
     const worldX = world.x;
     const worldY = world.y;
 
@@ -998,7 +1193,7 @@ export class ThreeParticleEngine implements ParticleEngine {
       this.tiltPitchTarget = 0;
       return;
     }
-    this.tiltYawTarget = THREE.MathUtils.clamp(yawRad, -MAX_YAW * 0.5, MAX_YAW * 0.5);
+    this.tiltYawTarget = THREE.MathUtils.clamp(yawRad, -MAX_TILT_YAW, MAX_TILT_YAW);
     this.tiltPitchTarget = THREE.MathUtils.clamp(pitchRad, -MAX_PITCH * 0.5, MAX_PITCH * 0.5);
   }
 
@@ -1009,6 +1204,7 @@ export class ThreeParticleEngine implements ParticleEngine {
     const px = last.x <= 1.0 ? last.x * this.width : last.x;
     const py = last.y <= 1.0 ? last.y * this.height : last.y;
     const world = this.screenToWorld(px, py);
+    if (!world) return;
 
     this.impulseCenter.set(world.x, world.y);
     this.impulseStrength = 1.0;
@@ -1052,30 +1248,46 @@ export class ThreeParticleEngine implements ParticleEngine {
   }
 
   public zoomAt(f: number, nx: number = 0, ny: number = 0): void {
-    const z1 = THREE.MathUtils.clamp(this.view.zoomT * f, 0.5, 12);
+    const z1 = THREE.MathUtils.clamp(this.view.zoomT * f, MIN_ZOOM, MAX_ZOOM);
     const a = this.half(this.view.zoomT);
     const b = this.half(z1);
-    this.view.panTX += nx * (a.hw - b.hw);
-    this.view.panTY += ny * (a.hh - b.hh);
+    this.camera.updateMatrixWorld();
+    const m = this.camera.matrixWorld.elements;
+    const rx = m[0];
+    const ry = m[1];
+    const ux = m[4];
+    const uy = m[5];
+    const dx = nx * (a.hw - b.hw);
+    const dy = ny * (a.hh - b.hh);
+    this.view.panTX += dx * rx + dy * ux;
+    this.view.panTY += dx * ry + dy * uy;
     this.view.zoomT = z1;
     this.clampPan();
   }
 
   public setZoom(zoom: number): void {
-    this.view.zoomT = THREE.MathUtils.clamp(zoom, 0.5, 12);
+    this.view.zoomT = THREE.MathUtils.clamp(zoom, MIN_ZOOM, MAX_ZOOM);
     this.clampPan();
   }
 
   public orbitByPixels(dx: number, dy: number): void {
     const v = this.view;
-    v.yawT = THREE.MathUtils.clamp(v.yawT - dx * 0.005, -MAX_YAW, MAX_YAW);
-    v.pitchT = THREE.MathUtils.clamp(v.pitchT + dy * 0.005, -MAX_PITCH, MAX_PITCH);
+    v.yawT -= dx * 0.006;
+    v.pitchT = THREE.MathUtils.clamp(v.pitchT + dy * 0.006, -MAX_PITCH, MAX_PITCH);
   }
 
   public panByPixels(dx: number, dy: number): void {
     const e = this.half(this.view.zoomT);
-    this.view.panTX -= (dx / Math.max(1, this.width)) * 2 * e.hw;
-    this.view.panTY += (dy / Math.max(1, this.height)) * 2 * e.hh;
+    this.camera.updateMatrixWorld();
+    const m = this.camera.matrixWorld.elements;
+    const rx = m[0];
+    const ry = m[1];
+    const ux = m[4];
+    const uy = m[5];
+    const sx = (-dx / Math.max(1, this.width)) * 2 * e.hw;
+    const sy = (dy / Math.max(1, this.height)) * 2 * e.hh;
+    this.view.panTX += sx * rx + sy * ux;
+    this.view.panTY += sx * ry + sy * uy;
     this.clampPan();
   }
 
@@ -1088,10 +1300,16 @@ export class ThreeParticleEngine implements ParticleEngine {
   }
 
   public resetView(): void {
+    this.view.yaw = wrapAngle(this.view.yaw);
+    this.view.yawT = wrapAngle(this.view.yawT);
     this.view.zoomT = 1.0;
     this.view.yawT = 0;
     this.view.pitchT = 0;
     this.applyCenterOnContent(false);
+  }
+
+  public flipView(): void {
+    this.view.yawT += Math.PI;
   }
 
   public getView(): { zoom: number; panX: number; panY: number; yaw: number; pitch: number } {
@@ -1104,7 +1322,7 @@ export class ThreeParticleEngine implements ParticleEngine {
     };
   }
 
-  public measureImageCenter(): { cx: number; cy: number; offsetPx: [number, number] } {
+  private projectImageNdcBounds(): { minX: number; maxX: number; minY: number; maxY: number } {
     const hw = this.imageAspect / 2, hh = 0.5;
     this.camera.updateMatrixWorld();
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -1113,8 +1331,36 @@ export class ThreeParticleEngine implements ParticleEngine {
       minX = Math.min(minX, this.tempVec.x); maxX = Math.max(maxX, this.tempVec.x);
       minY = Math.min(minY, this.tempVec.y); maxY = Math.max(maxY, this.tempVec.y);
     }
+    return { minX, maxX, minY, maxY };
+  }
+
+  public measureImageCenter(): { cx: number; cy: number; offsetPx: [number, number] } {
+    const { minX, maxX, minY, maxY } = this.projectImageNdcBounds();
     const cx = (minX + maxX) / 2, cy = (minY + maxY) / 2; // 0,0 = centred
     return { cx, cy, offsetPx: [(cx * this.width) / 2, (-cy * this.height) / 2] };
+  }
+
+  private measureImageRectDevicePx(): { w: number; h: number } {
+    const { minX, maxX, minY, maxY } = this.projectImageNdcBounds();
+    return {
+      w: Math.max(0, (maxX - minX) * 0.5 * this.width * this.dpr),
+      h: Math.max(0, (maxY - minY) * 0.5 * this.height * this.dpr),
+    };
+  }
+
+  private computeTargetAlphaNorm(drawCount: number, camDist: number): number {
+    const zoomScale = Math.pow(Math.max(this.view.zoom, 0.05), 0.65);
+    const sizePx =
+      this.settings.pointSize *
+      this.dpr *
+      zoomScale *
+      1.1 *
+      (2.0 / Math.max(0.15, camDist));
+    const area = 0.785 * sizePx * sizePx;
+    const rect = this.measureImageRectDevicePx();
+    const coverage = (drawCount * area) / Math.max(1, rect.w * rect.h);
+    const target = EXPOSURE_CAL / Math.max(1e-3, coverage * this.settings.intensity);
+    return THREE.MathUtils.clamp(target, 0.12, 1.0);
   }
 
   public getCenteringDiagnostics() {
@@ -1183,6 +1429,7 @@ export class ThreeParticleEngine implements ParticleEngine {
     const depth = this.getTunedDepth();
     if (!depth || depth.width <= 0 || depth.height <= 0) return null;
     const world = this.screenToWorld(x, y);
+    if (!world) return null;
     const u = world.x / Math.max(0.01, this.imageAspect) + 0.5;
     const v = 0.5 - world.y;
     if (u < -0.05 || u > 1.05 || v < -0.05 || v > 1.05) return null;
@@ -1198,11 +1445,17 @@ export class ThreeParticleEngine implements ParticleEngine {
     if (this.bloomComposer) return;
     const bw = Math.max(1, Math.floor((this.width * this.dpr) / 2));
     const bh = Math.max(1, Math.floor((this.height * this.dpr) / 2));
-    const composer = new EffectComposer(this.renderer);
+    const rt = new THREE.WebGLRenderTarget(bw, bh, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+    });
+    const composer = new EffectComposer(this.renderer, rt);
     composer.setPixelRatio(1);
     composer.setSize(bw, bh);
 
     const renderPass = new RenderPass(this.scene, this.camera);
+    renderPass.clear = true;
+    renderPass.clearAlpha = 1.0;
     const bloomPass = new UnrealBloomPass(
       new THREE.Vector2(bw, bh),
       this.settings.bloom.strength,
@@ -1246,7 +1499,7 @@ export class ThreeParticleEngine implements ParticleEngine {
     this.tiltYaw += (targetTiltYaw - this.tiltYaw) * k;
     this.tiltPitch += (targetTiltPitch - this.tiltPitch) * k;
 
-    const effectiveYaw = THREE.MathUtils.clamp(v.yaw + this.tiltYaw, -MAX_YAW, MAX_YAW);
+    const effectiveYaw = v.yaw + this.tiltYaw;
     const effectivePitch = THREE.MathUtils.clamp(v.pitch + this.tiltPitch, -MAX_PITCH, MAX_PITCH);
 
     const r = this.baseCamZ - dolly;
@@ -1377,6 +1630,13 @@ export class ThreeParticleEngine implements ParticleEngine {
     this.updateCamera(dt, tSec, dolly);
     this.material.uniforms.uZoom.value = this.view.zoom;
     this.material.uniforms.uIntensity.value = this.settings.intensity;
+
+    // Automatic exposure (smoothed so it never pumps)
+    const camDist = Math.max(0.15, this.baseCamZ - dolly);
+    const targetAlphaNorm = this.computeTargetAlphaNorm(drawCount, camDist);
+    const kExposure = 1 - Math.exp(-dt * 4);
+    this.alphaNorm += (targetAlphaNorm - this.alphaNorm) * kExposure;
+    this.material.uniforms.uAlphaNorm.value = this.alphaNorm;
 
     // Render WebGL (half-res bloom when enabled and FPS regulator hasn't reduced particle count)
     const bloomActive =
@@ -1580,6 +1840,7 @@ export class ThreeParticleEngine implements ParticleEngine {
       drift: { pos: this.drift.pos, angleDeg: this.drift.angleDeg, feather: this.drift.feather },
       driftBar,
       debug: !!this.settings.debug,
+      alphaNorm: this.alphaNorm,
       contentCenter: { ...this.lastContentCenter },
       depth: { ...this.settings.depth },
     };
@@ -1646,6 +1907,8 @@ export class ThreeParticleEngine implements ParticleEngine {
     const prevAttractor = this.material.uniforms.uAttractor.value.clone();
     const prevPosSmooth = this.posSmooth;
     const prevTravelBlend = this.travelBlend;
+    const prevAlphaNorm = this.alphaNorm;
+    const prevUAlphaNorm = this.material.uniforms.uAlphaNorm.value;
 
     try {
       this.width = width;
@@ -1685,6 +1948,11 @@ export class ThreeParticleEngine implements ParticleEngine {
       const travelTarget = this.settings.mode === 'TRAVEL' ? 1 : 0;
       const dolly = 0.5 * (1 - Math.cos(tSec * 0.3)) * 1.5 * travelTarget;
       this.updateCamera(dt, tSec, dolly);
+
+      const offlineCamDist = Math.max(0.15, this.baseCamZ - dolly);
+      const offlineAlphaNorm = this.computeTargetAlphaNorm(drawCount, offlineCamDist);
+      this.alphaNorm = offlineAlphaNorm;
+      this.material.uniforms.uAlphaNorm.value = offlineAlphaNorm;
 
       if (this.settings.bloom.enabled) {
         this.ensureBloomComposer();
@@ -1743,6 +2011,8 @@ export class ThreeParticleEngine implements ParticleEngine {
       this.material.uniforms.uAttractor.value.copy(prevAttractor);
       this.posSmooth = prevPosSmooth;
       this.travelBlend = prevTravelBlend;
+      this.alphaNorm = prevAlphaNorm;
+      this.material.uniforms.uAlphaNorm.value = prevUAlphaNorm;
 
       this.resizeBloomComposer();
     }

@@ -45,10 +45,15 @@ uniform float uDepthInvert;
 uniform float uFocus;
 uniform float uFocusRange;
 uniform float uDofAmount;
+uniform float uAlphaNorm;
 uniform float uAudioBass;
 uniform float uAudioMid;
 uniform float uAudioTreble;
 uniform float uBeat;
+uniform vec3 uGradA;
+uniform vec3 uGradB;
+uniform vec3 uGradC;
+uniform float uGradMix;
 
 // Custom Attributes
 attribute vec3 sourceColor;
@@ -287,6 +292,11 @@ float tuneDepth(float d) {
   return clamp((d - 0.5) * uDepthContrast + 0.5, 0.0, 1.0);
 }
 
+vec3 gradientMap(float l) {
+  return l < 0.5 ? mix(uGradA, uGradB, l * 2.0)
+                 : mix(uGradB, uGradC, l * 2.0 - 1.0);
+}
+
 void main() {
   // Interpolate between current and target image during morphing
   vec3 basePos = mix(position, targetPosition, uMorphProgress);
@@ -361,17 +371,21 @@ void main() {
   float effectiveIntensity = uIntensity * (1.0 + uAudioBass * 0.45 + uBeat * 0.25);
   if (uColorMode == 0) {
     // TRUE: Crisp stipple print look without artificial luminance floor
-    vec3 c = clamp((baseColor - 0.04) * 1.12, 0.0, 1.0) * effectiveIntensity;
-    vColor = c;
-    vAlpha = 0.9;
+    vec3 c = clamp((baseColor - 0.04) * 1.12, 0.0, 1.0);
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(c, gradientMap(l), uGradMix);
+    vColor = c * effectiveIntensity;
+    vAlpha = 0.9 * uAlphaNorm;
   } else if (uColorMode == 1) {
     // NEGATIVE: Inverted colors with tuned contrast floor so inverted dark/neon tones stay saturated without wash-out
     vec3 inverted = vec3(1.0) - baseColor;
     float invLuma = dot(inverted, vec3(0.299, 0.587, 0.114));
     vec3 saturatedInv = mix(vec3(invLuma), inverted, 1.12);
-    vColor = max(vec3(0.16, 0.16, 0.20), clamp(saturatedInv, 0.0, 1.0));
-    vColor *= effectiveIntensity;
-    vAlpha = 0.45;
+    vec3 c = max(vec3(0.16, 0.16, 0.20), clamp(saturatedInv, 0.0, 1.0));
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    c = mix(c, gradientMap(l), uGradMix);
+    vColor = c * effectiveIntensity;
+    vAlpha = 0.45 * uAlphaNorm;
   } else {
     // ON_WHITE: High-contrast ink on white background
     float luma = dot(baseColor, vec3(0.299, 0.587, 0.114));
@@ -384,10 +398,11 @@ void main() {
 
   vAlpha *= modeFade * nearFade;
 
-  // Depth of field blur and alpha attenuation
+  // Depth of field blur and energy-conserving alpha attenuation
   float blur = uDofAmount * smoothstep(uFocusRange, uFocusRange + 0.35, abs(dep - uFocus));
-  gl_PointSize *= 1.0 + blur * 4.0;
-  vAlpha *= 1.0 / (1.0 + blur * blur * 6.0);
+  float sizeMul = 1.0 + blur * 4.0;
+  gl_PointSize *= sizeMul;
+  vAlpha /= sizeMul * sizeMul;     // keep total light constant
 
   // Debug mode override: flat bright neon cyan, fixed size 4.0 * uPixelRatio, alpha 1.0
   if (uDebug == 1) {

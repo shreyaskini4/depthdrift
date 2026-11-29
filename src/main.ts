@@ -84,6 +84,12 @@ export const DEFAULT_SETTINGS: ParticleSettings = {
     strength: 0.6,
     threshold: 0.6,
   },
+  grade: {
+    mix: 0,
+    a: '#050506',
+    b: '#808080',
+    c: '#ffffff',
+  },
   tiltToLook: false,
   modelId: 'v2-small',
   centerOnContent: true,

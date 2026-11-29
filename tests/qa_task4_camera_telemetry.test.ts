@@ -22,7 +22,7 @@ import path from 'path';
 import http from 'http';
 import { spawn } from 'child_process';
 import * as THREE from 'three';
-import { MAX_YAW, MAX_PITCH, MODE_INDICES } from '../src/engine/engine';
+import { MAX_PITCH, MODE_INDICES } from '../src/engine/engine';
 
 interface TestResult {
   category: string;
@@ -153,21 +153,20 @@ console.log('\n=== SECTION 2: CAMERA CONTROLS & GESTURES CODE SPEC VERIFICATION 
 const gesturesSrc = fs.readFileSync('src/ui/gestures.ts', 'utf-8');
 const engineSrc = fs.readFileSync('src/engine/engine.ts', 'utf-8');
 
-// 2.1 Spherical Orbit Limits (+-70° yaw, +-45° pitch)
-const maxYawDeg = Math.round((MAX_YAW * 180) / Math.PI);
+// 2.1 Spherical Orbit Limits (unbounded yaw, +-85° pitch)
 const maxPitchDeg = Math.round((MAX_PITCH * 180) / Math.PI);
 
 assert(
   'Camera Orbit',
-  'Spherical Orbit Constants Clamped to +-70° Yaw and +-45° Pitch',
-  maxYawDeg === 70 && maxPitchDeg === 45,
-  `MAX_YAW = ${maxYawDeg}° and MAX_PITCH = ${maxPitchDeg}°`
+  'Spherical Orbit Constants (Unbounded Yaw, +-85° Pitch)',
+  maxPitchDeg === 85,
+  `Yaw is unbounded and MAX_PITCH = ${maxPitchDeg}°`
 );
 
 // Orbit clamping logic verification
 function simulateOrbit(initialYaw: number, initialPitch: number, dx: number, dy: number) {
-  const yaw = THREE.MathUtils.clamp(initialYaw - dx * 0.005, -MAX_YAW, MAX_YAW);
-  const pitch = THREE.MathUtils.clamp(initialPitch + dy * 0.005, -MAX_PITCH, MAX_PITCH);
+  const yaw = initialYaw - dx * 0.006;
+  const pitch = THREE.MathUtils.clamp(initialPitch + dy * 0.006, -MAX_PITCH, MAX_PITCH);
   return { yaw, pitch };
 }
 
@@ -175,12 +174,12 @@ const orbitMax = simulateOrbit(0, 0, -10000, 10000);
 const orbitMin = simulateOrbit(0, 0, 10000, -10000);
 assert(
   'Camera Orbit',
-  'Orbit Bounds Strictly Enforce [-70°, 70°] Yaw and [-45°, 45°] Pitch',
-  Math.abs(orbitMax.yaw - MAX_YAW) < 1e-6 &&
+  'Orbit Bounds Strictly Enforce Unbounded Yaw and [-85°, 85°] Pitch',
+  orbitMax.yaw > Math.PI * 2 &&
   Math.abs(orbitMax.pitch - MAX_PITCH) < 1e-6 &&
-  Math.abs(orbitMin.yaw - (-MAX_YAW)) < 1e-6 &&
+  orbitMin.yaw < -Math.PI * 2 &&
   Math.abs(orbitMin.pitch - (-MAX_PITCH)) < 1e-6,
-  'Orbit clamped strictly within limits at extreme input deltas'
+  'Yaw is unbounded and pitch clamped strictly within [-85°, 85°] at extreme input deltas'
 );
 
 // 2.2 Pan Trigger Modifiers (Right, Middle, Shift+Left, Space+Left)

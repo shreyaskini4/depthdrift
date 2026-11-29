@@ -9,6 +9,7 @@ import type {
   ColorMode,
   DepthTuningSettings,
   DofSettings,
+  GradeSettings,
   Look,
   ModeName,
   OverlayName,
@@ -36,8 +37,7 @@ const VALID_OVERLAYS: readonly OverlayName[] = [
   'DRAW',
 ];
 
-const MAX_YAW = (Math.PI * 70) / 180;
-const MAX_PITCH = (Math.PI * 45) / 180;
+const MAX_PITCH = (Math.PI * 85) / 180;
 
 export const SAVED_LOOKS_STORAGE_KEY = 'drift:saved-looks:v1';
 export const CURRENT_SETTINGS_STORAGE_KEY = 'drift:current-settings:v1';
@@ -70,6 +70,19 @@ function boolOr(value: unknown, fallback: boolean): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const DEFAULT_GRADE: GradeSettings = {
+  mix: 0,
+  a: '#050506',
+  b: '#808080',
+  c: '#ffffff',
+};
+
+function normalizeHex(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(trimmed) ? trimmed.toLowerCase() : fallback;
 }
 
 function createBaseOverlays(
@@ -108,13 +121,13 @@ export const BUILTIN_LOOKS: BuiltinLook[] = [
   {
     id: 'ink',
     name: 'Ink',
-    subtitle: 'Crisp charcoal stipple',
+    subtitle: 'Crisp stipple monochrome',
     look: {
       v: 1,
-      mode: 'GATHER',
-      colorMode: 'ON_WHITE',
-      intensity: 1.55,
-      pointSize: 1.15,
+      mode: 'DRIFT',
+      colorMode: 'TRUE',
+      intensity: 1.25,
+      pointSize: 1.2,
       depthScale: 0.35,
       noiseSpeed: 0.45,
       noiseFrequency: 1.35,
@@ -125,75 +138,103 @@ export const BUILTIN_LOOKS: BuiltinLook[] = [
       depth: { gamma: 1.05, contrast: 1.25, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.35 },
       dof: { amount: 0.12, focus: 0.5, range: 0.14 },
       bloom: { enabled: false, strength: 0.4, threshold: 0.7 },
+      grade: { ...DEFAULT_GRADE, mix: 0 },
       view: { ...DEFAULT_VIEW },
     },
   },
   {
     id: 'dust',
     name: 'Dust',
-    subtitle: 'Soft low-contrast drift',
+    subtitle: 'Warm archival drift',
     look: {
       v: 1,
       mode: 'DRIFT',
       colorMode: 'TRUE',
-      intensity: 1.05,
-      pointSize: 0.9,
-      depthScale: 0.25,
+      intensity: 1.2,
+      pointSize: 1.1,
+      depthScale: 0.3,
       noiseSpeed: 0.35,
       noiseFrequency: 0.95,
       noiseStrength: 0.65,
       splashStrength: 1.0,
       overlays: createBaseOverlays({ active: { MARKS: false, TRACKERS: false } }),
       drift: { x: 0.58, y: 0, feather: 0.65 },
-      depth: { gamma: 0.95, contrast: 0.85, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.55 },
-      dof: { amount: 0.35, focus: 0.5, range: 0.16 },
-      bloom: { enabled: false, strength: 0.35, threshold: 0.65 },
+      depth: { gamma: 0.95, contrast: 0.95, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.5 },
+      dof: { amount: 0.25, focus: 0.5, range: 0.16 },
+      bloom: { enabled: false, strength: 0.35, threshold: 0.7 },
+      grade: { mix: 0.85, a: '#0a0806', b: '#8a7a66', c: '#f2e6d0' },
       view: { ...DEFAULT_VIEW },
     },
   },
   {
     id: 'ember',
     name: 'Ember',
-    subtitle: 'High-intensity swarm',
+    subtitle: 'Glowing ember drift',
     look: {
       v: 1,
-      mode: 'SWARM',
+      mode: 'DRIFT',
       colorMode: 'TRUE',
-      intensity: 1.8,
+      intensity: 1.3,
       pointSize: 1.35,
-      depthScale: 0.45,
-      noiseSpeed: 1.1,
-      noiseFrequency: 1.6,
-      noiseStrength: 1.25,
-      splashStrength: 1.85,
+      depthScale: 0.4,
+      noiseSpeed: 0.85,
+      noiseFrequency: 1.4,
+      noiseStrength: 0.9,
+      splashStrength: 1.6,
       overlays: createBaseOverlays({ active: { TRACKERS: true, MARKS: true }, trackerDensity: 0.45 }),
       drift: { x: 0.65, y: 0, feather: 0.35 },
-      depth: { gamma: 1.1, contrast: 1.2, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.3 },
-      dof: { amount: 0.18, focus: 0.48, range: 0.12 },
-      bloom: { enabled: true, strength: 0.75, threshold: 0.55 },
+      depth: { gamma: 1.05, contrast: 1.15, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.3 },
+      dof: { amount: 0.15, focus: 0.5, range: 0.14 },
+      bloom: { enabled: false, strength: 0.3, threshold: 0.8 },
+      grade: { mix: 0.9, a: '#0d0200', b: '#d0400a', c: '#ffd27a' },
+      view: { ...DEFAULT_VIEW },
+    },
+  },
+  {
+    id: 'neon',
+    name: 'Neon',
+    subtitle: 'Electric cyan-violet grade',
+    look: {
+      v: 1,
+      mode: 'DRIFT',
+      colorMode: 'TRUE',
+      intensity: 0.55,
+      pointSize: 0.7,
+      depthScale: 0.45,
+      noiseSpeed: 1.0,
+      noiseFrequency: 1.6,
+      noiseStrength: 1.0,
+      splashStrength: 1.9,
+      overlays: createBaseOverlays({ active: { LINKS: true, TRACKERS: true, MARKS: true }, linkDistanceThreshold: 0.06 }),
+      drift: { x: 0.65, y: 0, feather: 0.3 },
+      depth: { gamma: 1.0, contrast: 1.2, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.3 },
+      dof: { amount: 0.2, focus: 0.5, range: 0.15 },
+      bloom: { enabled: true, strength: 0.04, threshold: 0.92 },
+      grade: { mix: 0.9, a: '#05010f', b: '#c01ff0', c: '#3ff2ff' },
       view: { ...DEFAULT_VIEW },
     },
   },
   {
     id: 'ghost',
     name: 'Ghost',
-    subtitle: 'Ethereal negative silhouette',
+    subtitle: 'Cool mist silhouette',
     look: {
       v: 1,
       mode: 'DRIFT',
-      colorMode: 'NEGATIVE',
-      intensity: 1.15,
+      colorMode: 'TRUE',
+      intensity: 1.1,
       pointSize: 1.0,
-      depthScale: 0.4,
+      depthScale: 0.35,
       noiseSpeed: 0.4,
       noiseFrequency: 1.1,
       noiseStrength: 0.7,
       splashStrength: 1.2,
       overlays: createBaseOverlays({ active: { TRAILS: true, MARKS: false }, trailFade: 0.12 }),
       drift: { x: 0.52, y: 90, feather: 0.55 },
-      depth: { gamma: 1.15, contrast: 1.05, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.5 },
-      dof: { amount: 0.45, focus: 0.48, range: 0.18 },
-      bloom: { enabled: true, strength: 0.45, threshold: 0.65 },
+      depth: { gamma: 1.1, contrast: 1.05, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.45 },
+      dof: { amount: 0.3, focus: 0.5, range: 0.15 },
+      bloom: { enabled: false, strength: 0.35, threshold: 0.75 },
+      grade: { mix: 0.8, a: '#05070a', b: '#4a5b73', c: '#dfe9ff' },
       view: { ...DEFAULT_VIEW },
     },
   },
@@ -205,8 +246,8 @@ export const BUILTIN_LOOKS: BuiltinLook[] = [
       v: 1,
       mode: 'DRIFT',
       colorMode: 'ON_WHITE',
-      intensity: 1.25,
-      pointSize: 0.85,
+      intensity: 1.0,
+      pointSize: 0.9,
       depthScale: 0.25,
       noiseSpeed: 0.5,
       noiseFrequency: 1.2,
@@ -217,29 +258,7 @@ export const BUILTIN_LOOKS: BuiltinLook[] = [
       depth: { gamma: 1.0, contrast: 1.15, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.4 },
       dof: { amount: 0, focus: 0.5, range: 0.12 },
       bloom: { enabled: false, strength: 0.4, threshold: 0.7 },
-      view: { ...DEFAULT_VIEW },
-    },
-  },
-  {
-    id: 'neon',
-    name: 'Neon',
-    subtitle: 'High-contrast vivid negative',
-    look: {
-      v: 1,
-      mode: 'SPLASH',
-      colorMode: 'NEGATIVE',
-      intensity: 1.9,
-      pointSize: 1.45,
-      depthScale: 0.5,
-      noiseSpeed: 1.25,
-      noiseFrequency: 1.85,
-      noiseStrength: 1.45,
-      splashStrength: 2.1,
-      overlays: createBaseOverlays({ active: { LINKS: true, TRACKERS: true, MARKS: true }, linkDistanceThreshold: 0.06 }),
-      drift: { x: 0.65, y: 0, feather: 0.3 },
-      depth: { gamma: 0.95, contrast: 1.35, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.3 },
-      dof: { amount: 0.15, focus: 0.5, range: 0.12 },
-      bloom: { enabled: true, strength: 0.85, threshold: 0.45 },
+      grade: { ...DEFAULT_GRADE, mix: 0 },
       view: { ...DEFAULT_VIEW },
     },
   },
@@ -308,7 +327,7 @@ export function validateAndClampLook(raw: unknown): Look | null {
 
   const rawDof = isRecord(raw.dof) ? raw.dof : {};
   const dof: DofSettings = {
-    amount: clamp(finiteOr(rawDof.amount, 0), 0.0, 1.0),
+    amount: clamp(finiteOr(rawDof.amount, 0), 0.0, 0.7),
     focus: clamp(finiteOr(rawDof.focus, 0.5), 0.0, 1.0),
     range: clamp(finiteOr(rawDof.range, 0.12), 0.02, 0.5),
   };
@@ -316,8 +335,16 @@ export function validateAndClampLook(raw: unknown): Look | null {
   const rawBloom = isRecord(raw.bloom) ? raw.bloom : {};
   const bloom: BloomSettings = {
     enabled: boolOr(rawBloom.enabled, false),
-    strength: clamp(finiteOr(rawBloom.strength, 0.6), 0.0, 2.0),
-    threshold: clamp(finiteOr(rawBloom.threshold, 0.6), 0.0, 1.0),
+    strength: clamp(finiteOr(rawBloom.strength, 0.6), 0.0, 0.9),
+    threshold: clamp(finiteOr(rawBloom.threshold, 0.6), 0.4, 0.95),
+  };
+
+  const rawGrade = isRecord(raw.grade) ? raw.grade : {};
+  const grade: GradeSettings = {
+    mix: clamp(finiteOr(rawGrade.mix, DEFAULT_GRADE.mix), 0.0, 1.0),
+    a: normalizeHex(rawGrade.a, DEFAULT_GRADE.a),
+    b: normalizeHex(rawGrade.b, DEFAULT_GRADE.b),
+    c: normalizeHex(rawGrade.c, DEFAULT_GRADE.c),
   };
 
   const rawView = isRecord(raw.view) ? raw.view : {};
@@ -325,7 +352,7 @@ export function validateAndClampLook(raw: unknown): Look | null {
     zoom: clamp(finiteOr(rawView.zoom, 1.0), 0.5, 12.0),
     panX: clamp(finiteOr(rawView.panX, 0), -4000, 4000),
     panY: clamp(finiteOr(rawView.panY, 0), -4000, 4000),
-    yaw: clamp(finiteOr(rawView.yaw, 0), -MAX_YAW, MAX_YAW),
+    yaw: finiteOr(rawView.yaw, 0),
     pitch: clamp(finiteOr(rawView.pitch, 0), -MAX_PITCH, MAX_PITCH),
   };
 
@@ -333,18 +360,19 @@ export function validateAndClampLook(raw: unknown): Look | null {
     v: 1,
     mode,
     colorMode,
-    intensity: clamp(finiteOr(raw.intensity, 1.35), 0.5, 2.5),
-    pointSize: clamp(finiteOr(raw.pointSize, 1.0), 0.5, 4.0),
-    depthScale: clamp(finiteOr(raw.depthScale, 0.3), 0.0, 1.5),
-    noiseSpeed: clamp(finiteOr(raw.noiseSpeed, 0.6), 0.0, 3.0),
+    intensity: clamp(finiteOr(raw.intensity, 1.35), 0.5, 1.8),
+    pointSize: clamp(finiteOr(raw.pointSize, 1.0), 0.6, 2.4),
+    depthScale: clamp(finiteOr(raw.depthScale, 0.3), 0.0, 1.0),
+    noiseSpeed: clamp(finiteOr(raw.noiseSpeed, 0.6), 0.0, 2.5),
     noiseFrequency: clamp(finiteOr(raw.noiseFrequency, 1.2), 0.1, 5.0),
-    noiseStrength: clamp(finiteOr(raw.noiseStrength, 0.8), 0.0, 3.5),
-    splashStrength: clamp(finiteOr(raw.splashStrength, 1.5), 0.1, 5.0),
+    noiseStrength: clamp(finiteOr(raw.noiseStrength, 0.8), 0.0, 3.0),
+    splashStrength: clamp(finiteOr(raw.splashStrength, 1.5), 0.2, 4.0),
     overlays,
     drift,
     depth,
     dof,
     bloom,
+    grade,
     view,
   };
 }
@@ -373,7 +401,7 @@ export function createSurpriseLook(current: Look): Look {
     v: 1,
     mode,
     colorMode,
-    intensity: Number(randRange(0.95, 1.85).toFixed(2)),
+    intensity: Number(randRange(0.95, 1.8).toFixed(2)),
     pointSize: Number(randRange(0.8, 1.75).toFixed(2)),
     depthScale: Number(randRange(0.2, 0.65).toFixed(2)),
     noiseSpeed: Number(randRange(0.35, 1.35).toFixed(2)),

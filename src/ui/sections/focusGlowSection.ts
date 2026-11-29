@@ -12,7 +12,7 @@ export function renderFocusGlowSection(
 
           <span class="setting-subhead">Depth of field</span>
 
-          <!-- DoF Amount Slider (0.0 to 1.0) -->
+          <!-- DoF Amount Slider (0.0 to 0.7) -->
           <div class="setting-item">
             <div class="setting-label-row">
               <label for="slider-dof-amount">Amount</label>
@@ -22,7 +22,7 @@ export function renderFocusGlowSection(
               type="range"
               id="slider-dof-amount"
               min="0.0"
-              max="1.0"
+              max="0.7"
               step="0.02"
               value="${dof.amount}"
               class="range-slider"
@@ -89,7 +89,7 @@ export function renderFocusGlowSection(
             </label>
           </div>
 
-          <!-- Bloom Strength Slider (0.0 to 2.0) -->
+          <!-- Bloom Strength Slider (0.0 to 0.9) -->
           <div class="setting-item">
             <div class="setting-label-row">
               <label for="slider-bloom-strength">Strength</label>
@@ -99,14 +99,14 @@ export function renderFocusGlowSection(
               type="range"
               id="slider-bloom-strength"
               min="0.0"
-              max="2.0"
+              max="0.9"
               step="0.05"
               value="${bloom.strength}"
               class="range-slider"
             />
           </div>
 
-          <!-- Bloom Threshold Slider (0.0 to 1.0) -->
+          <!-- Bloom Threshold Slider (0.4 to 0.95) -->
           <div class="setting-item">
             <div class="setting-label-row">
               <label for="slider-bloom-threshold">Threshold</label>
@@ -115,9 +115,9 @@ export function renderFocusGlowSection(
             <input
               type="range"
               id="slider-bloom-threshold"
-              min="0.0"
-              max="1.0"
-              step="0.02"
+              min="0.4"
+              max="0.95"
+              step="0.01"
               value="${bloom.threshold}"
               class="range-slider"
             />

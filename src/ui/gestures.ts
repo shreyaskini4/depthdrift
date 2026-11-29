@@ -516,6 +516,7 @@ export class GestureController {
       el &&
       (el.tagName === 'INPUT' ||
         el.tagName === 'TEXTAREA' ||
+        el.tagName === 'SELECT' ||
         el.isContentEditable)
     );
   }
@@ -524,6 +525,7 @@ export class GestureController {
    * Keyboard shortcuts:
    * '+' / '-' -> zoom
    * '0' -> resetView()
+   * 'b' / 'B' -> flipView() (180 deg yaw)
    * Arrow keys -> pan only when zoom > 1
    * 'h' / 'H' -> toggle hand tool
    * Space -> hold to pan
@@ -598,6 +600,14 @@ export class GestureController {
     if ((e.key === 'h' || e.key === 'H') && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       this.toggleHandTool();
+      return;
+    }
+
+    // Flip view (180 deg yaw): 'b' or 'B'
+    if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      this.engine.flipView?.();
+      this.updateCursor();
       return;
     }
   };

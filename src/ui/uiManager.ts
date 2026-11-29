@@ -460,6 +460,7 @@ export class UIManager {
     pitch?: number;
     panX?: number;
     panY?: number;
+    alphaNorm?: number;
     pointerTarget?: string;
   }): void {
     this.telemetryBadge.update(data);

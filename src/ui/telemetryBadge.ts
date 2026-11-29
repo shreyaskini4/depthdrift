@@ -18,6 +18,7 @@ export interface TelemetryData {
   zoom?: number;
   panX?: number;
   panY?: number;
+  alphaNorm?: number;
   pointerTarget?: string;
 }
 
@@ -36,6 +37,7 @@ export class TelemetryBadge {
   private pitchEl: HTMLElement | null = null;
   private zoomEl: HTMLElement | null = null;
   private panEl: HTMLElement | null = null;
+  private alphaNormEl: HTMLElement | null = null;
   private targetEl: HTMLElement | null = null;
 
   private currentFps: number = 60;
@@ -49,6 +51,7 @@ export class TelemetryBadge {
   private currentZoom: number = 1.0;
   private currentPanX: number = 0;
   private currentPanY: number = 0;
+  private currentAlphaNorm: number = 1.0;
   private currentPointerTarget: string = 'canvas#particle-canvas';
   private isDebugMode: boolean = false;
 
@@ -178,6 +181,9 @@ export class TelemetryBadge {
     if (data.panY !== undefined) {
       this.currentPanY = data.panY;
     }
+    if (data.alphaNorm !== undefined && Number.isFinite(data.alphaNorm)) {
+      this.currentAlphaNorm = data.alphaNorm;
+    }
     if (data.pointerTarget !== undefined) {
       this.currentPointerTarget = data.pointerTarget;
     }
@@ -254,6 +260,11 @@ export class TelemetryBadge {
       this.panEl.setAttribute('data-pan-y', this.currentPanY.toFixed(2));
     }
 
+    if (this.alphaNormEl) {
+      this.alphaNormEl.textContent = `alphaNorm: ${this.currentAlphaNorm.toFixed(2)}`;
+      this.alphaNormEl.setAttribute('data-alpha-norm', this.currentAlphaNorm.toFixed(3));
+    }
+
     if (this.targetEl) {
       this.targetEl.textContent = `target: <${this.currentPointerTarget}>`;
       this.targetEl.setAttribute('data-target', this.currentPointerTarget);
@@ -282,6 +293,8 @@ export class TelemetryBadge {
         <span class="telemetry-sep" aria-hidden="true">·</span>
         <span class="telemetry-item telemetry-pan" title="Camera Pan (x, y)">pan: (0.00, 0.00)</span>
         <span class="telemetry-sep" aria-hidden="true">·</span>
+        <span class="telemetry-item telemetry-alpha-norm" title="Automatic Exposure Alpha Norm">alphaNorm: 1.00</span>
+        <span class="telemetry-sep" aria-hidden="true">·</span>
         <span class="telemetry-item telemetry-target" title="Last pointerdown target element">target: &lt;${this.currentPointerTarget}&gt;</span>
       </div>
     `;
@@ -296,6 +309,7 @@ export class TelemetryBadge {
     this.pitchEl = this.container.querySelector('.telemetry-pitch');
     this.zoomEl = this.container.querySelector('.telemetry-zoom');
     this.panEl = this.container.querySelector('.telemetry-pan');
+    this.alphaNormEl = this.container.querySelector('.telemetry-alpha-norm');
     this.targetEl = this.container.querySelector('.telemetry-target');
   }
 
