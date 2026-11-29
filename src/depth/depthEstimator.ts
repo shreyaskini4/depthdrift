@@ -14,17 +14,20 @@
  */
 
 import type {
+  DepthCacheStatus,
   DepthEstimator,
+  DepthModelId,
   DepthProgressEvent,
   DepthResult,
   DepthWorkerRequest,
   DepthWorkerResponse,
 } from '@/types';
+import { ModelCacheManager } from './cache';
 import { createSyntheticDepth } from './synthetic';
 import { computeDepthStats } from './postprocess';
 
 interface PendingRequest {
-  resolve: (value?: DepthResult) => void;
+  resolve: (value?: unknown) => void;
   reject: (reason?: unknown) => void;
   onProgress?: (progress: DepthProgressEvent) => void;
 }
@@ -33,9 +36,11 @@ export class DepthEstimatorImpl implements DepthEstimator {
   private worker: Worker | null = null;
   private ready: boolean = false;
   private initializing: boolean = false;
+  private modelId: DepthModelId = 'v2-small';
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private requestCounter: number = 0;
   private fallbackOnly: boolean = false;
+  private localCacheManager: ModelCacheManager = new ModelCacheManager();
 
   constructor() {
     this.ensureWorker();
@@ -95,6 +100,12 @@ export class DepthEstimatorImpl implements DepthEstimator {
         }
         break;
 
+      case 'CACHE_CLEARED':
+      case 'CACHE_STATUS':
+        this.pendingRequests.delete(data.id);
+        pending.resolve(data.cacheStatus);
+        break;
+
       case 'ERROR':
         this.pendingRequests.delete(data.id);
         pending.reject(new Error(data.error || 'Unknown worker error occurred.'));
@@ -117,6 +128,63 @@ export class DepthEstimatorImpl implements DepthEstimator {
 
   public isReady(): boolean {
     return this.ready;
+  }
+
+  public getModelId(): DepthModelId {
+    return this.modelId;
+  }
+
+  public setModelId(modelId: DepthModelId): void {
+    if (this.modelId === modelId) return;
+    this.modelId = modelId;
+    if (!this.fallbackOnly) {
+      this.ready = false;
+      this.initializing = false;
+    }
+  }
+
+  public async clearCachedModels(): Promise<void> {
+    const worker = this.worker;
+    if (this.fallbackOnly || !worker) {
+      await this.localCacheManager.clearCachedModels();
+      return;
+    }
+
+    const reqId = this.nextId('clear_cache');
+    return new Promise<void>((resolve, reject) => {
+      this.pendingRequests.set(reqId, {
+        resolve: () => resolve(),
+        reject: (err) => reject(err),
+      });
+      worker.postMessage({ type: 'CLEAR_CACHE', id: reqId } satisfies DepthWorkerRequest);
+    });
+  }
+
+  public async getCacheStatus(): Promise<DepthCacheStatus> {
+    const worker = this.worker;
+    if (this.fallbackOnly || !worker) {
+      return this.localCacheManager.getCacheStatus();
+    }
+
+    const reqId = this.nextId('cache_status');
+    return new Promise<DepthCacheStatus>((resolve) => {
+      this.pendingRequests.set(reqId, {
+        resolve: (status) => {
+          resolve(
+            (status as DepthCacheStatus | undefined) ?? {
+              supported: false,
+              persisted: false,
+              cachedCount: 0,
+              cachedKeys: [],
+            }
+          );
+        },
+        reject: async () => {
+          resolve(await this.localCacheManager.getCacheStatus());
+        },
+      });
+      worker.postMessage({ type: 'GET_CACHE_STATUS', id: reqId } satisfies DepthWorkerRequest);
+    });
   }
 
   public async init(onProgress?: (progress: DepthProgressEvent) => void): Promise<void> {
@@ -188,8 +256,10 @@ export class DepthEstimatorImpl implements DepthEstimator {
       const request: DepthWorkerRequest = {
         type: 'INIT',
         id: reqId,
+        modelId: this.modelId,
         options: {
           preferWebGPU: true,
+          modelId: this.modelId,
         },
       };
 
@@ -232,7 +302,7 @@ export class DepthEstimatorImpl implements DepthEstimator {
 
     return new Promise<DepthResult>((resolve, reject) => {
       this.pendingRequests.set(reqId, {
-        resolve: (result?: DepthResult) => {
+        resolve: (result?: unknown) => {
           // Close the fallback copy on success to prevent memory leaks
           try {
             fallbackCopy.close();
@@ -241,7 +311,7 @@ export class DepthEstimatorImpl implements DepthEstimator {
           }
 
           if (result) {
-            resolve(result);
+            resolve(result as DepthResult);
           } else {
             reject(new Error('Depth worker returned empty result.'));
           }
@@ -269,9 +339,11 @@ export class DepthEstimatorImpl implements DepthEstimator {
         type: 'ESTIMATE',
         id: reqId,
         imageBitmap,
+        modelId: this.modelId,
         options: {
           preferWebGPU: true,
           maxDimension: 518,
+          modelId: this.modelId,
         },
       };
 

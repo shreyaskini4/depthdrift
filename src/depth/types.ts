@@ -2,13 +2,18 @@
  * Depth Estimation Types & Model Pipeline Interfaces for Drift
  * 
  * Model Attribution & License Notice:
- * Target Model: Depth Anything V2 Small ONNX (quantized q8)
- * Repository: onnx-community/Depth-Anything-V2-Small-ONNX
- * Original Work: Depth Anything V2 (Lihe Yang et al.)
- * License: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+ * - Depth Anything V2 Small ONNX (fp16 / q4f16 / q8)
+ *   Repository: onnx-community/Depth-Anything-V2-Small-ONNX
+ *   Original Work: Depth Anything V2 (Lihe Yang et al.)
+ *   License: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+ * - Depth Anything V3 Small ONNX (Experimental, fp16 / q8)
+ *   Repository: en970/depth-anything-v3-small-onnx
+ *   License: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0)
  */
 
 import type {
+  DepthCacheStatus,
+  DepthModelId,
   DepthProgressEvent,
   DepthResult,
   DepthEstimator,
@@ -17,6 +22,8 @@ import type {
 } from '@/types';
 
 export type {
+  DepthCacheStatus,
+  DepthModelId,
   DepthProgressEvent,
   DepthResult,
   DepthEstimator,
@@ -28,14 +35,22 @@ export type ExecutionProvider = 'webgpu' | 'wasm' | 'heuristic';
 
 export interface ModelConfig {
   id: string;
+  modelId: DepthModelId;
   name: string;
   primaryUrl: string;
+  mobileWebGpuUrl?: string;
   wasmUrl?: string;
   fallbackUrls?: string[];
   license: string;
   licenseUrl: string;
   inputWidth: number;
   inputHeight: number;
+  /**
+   * Input tensor rank:
+   * - 4: [1, 3, H, W] (Depth Anything V2)
+   * - 5: [1, 1, 3, H, W] (Depth Anything V3)
+   */
+  inputRank?: 4 | 5;
   mean: [number, number, number];
   std: [number, number, number];
   layout: 'NCHW' | 'NHWC';

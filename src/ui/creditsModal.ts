@@ -26,7 +26,26 @@ const CREDITS_DATA: ComponentCredit[] = [
     license: 'Apache License 2.0',
     author: 'Lihe Yang, Bingyi Kang, Zilong Huang, Xiaogang Xu, Jiashi Feng, Hengshuang Zhao (HKU & ByteDance)',
     url: 'https://github.com/DepthAnything/Depth-Anything-V2',
-    description: 'Highly accurate client-side monocular depth estimation neural network, quantized for browser execution.',
+    description: 'Client-side monocular depth estimation neural network (fp16, q4f16, q8 ONNX) used as the standard depth model.',
+    licenseText: `Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.`,
+  },
+  {
+    id: 'depth-anything-v3',
+    name: 'Depth Anything V3 Small (Experimental)',
+    license: 'Apache License 2.0',
+    author: 'Depth Anything Authors; 8-bit ONNX export by en970',
+    url: 'https://huggingface.co/en970/depth-anything-v3-small-onnx',
+    description: 'Optional experimental monocular depth estimation model (8-bit and fp16 ONNX) for enhanced distant-structure detail.',
     licenseText: `Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.
 You may obtain a copy of the License at

@@ -9,6 +9,7 @@ export interface TitleScreenOptions {
   onFilesSelected: (files: File[]) => void;
   onDemoArtRequested: () => void;
   onClose?: () => void;
+  onError?: (message: string) => void;
 }
 
 export class TitleScreen {
@@ -45,6 +46,7 @@ export class TitleScreen {
 
     this.render();
     this.setupDragAndDrop();
+    this.setupClipboardPaste();
     parent.appendChild(this.container);
     parent.appendChild(this.fileInput);
   }
@@ -101,9 +103,168 @@ export class TitleScreen {
       this.isDragOver = false;
       this.container.classList.remove('drag-active');
 
-      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      if (!e.dataTransfer) return;
+
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
         this.handleFiles(Array.from(e.dataTransfer.files));
+        return;
       }
+
+      const urls = this.extractImageUrlsFromDataTransfer(e.dataTransfer);
+      if (urls.length > 0) {
+        void this.handleDroppedUrls(urls.slice(0, 4));
+      }
+    });
+  }
+
+  private setupClipboardPaste(): void {
+    window.addEventListener('paste', (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+
+      const clipboard = e.clipboardData;
+      if (!clipboard) return;
+
+      const pastedFiles: File[] = [];
+      if (clipboard.files && clipboard.files.length > 0) {
+        for (const file of Array.from(clipboard.files)) {
+          if (file.type.startsWith('image/')) {
+            pastedFiles.push(file);
+          }
+        }
+      } else if (clipboard.items && clipboard.items.length > 0) {
+        for (const item of Array.from(clipboard.items)) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const f = item.getAsFile();
+            if (f) pastedFiles.push(f);
+          }
+        }
+      }
+
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        this.handleFiles(pastedFiles.slice(0, 4));
+      }
+    });
+  }
+
+  private extractImageUrlsFromDataTransfer(dt: DataTransfer): string[] {
+    const urls: string[] = [];
+
+    const uriList = dt.getData('text/uri-list');
+    if (uriList) {
+      for (const rawLine of uriList.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        if (/^(https?:|data:image\/|blob:)/i.test(line)) {
+          urls.push(line);
+        }
+      }
+    }
+
+    if (urls.length === 0) {
+      const html = dt.getData('text/html');
+      if (html) {
+        try {
+          const doc = new DOMParser().parseFromString(html, 'text/html');
+          const imgs = doc.querySelectorAll('img[src]');
+          imgs.forEach((img) => {
+            const src = img.getAttribute('src')?.trim();
+            if (src && /^(https?:|data:image\/|blob:)/i.test(src)) {
+              urls.push(src);
+            }
+          });
+        } catch {
+          // ignore malformed HTML
+        }
+      }
+    }
+
+    return urls;
+  }
+
+  private async handleDroppedUrls(urls: string[]): Promise<void> {
+    const loaded: File[] = [];
+    let blockedByCors = false;
+
+    for (const url of urls) {
+      try {
+        const file = await this.loadCrossOriginImageAsFile(url);
+        if (file) loaded.push(file);
+      } catch {
+        blockedByCors = true;
+      }
+    }
+
+    if (loaded.length > 0) {
+      this.handleFiles(loaded);
+    } else if (blockedByCors) {
+      this.options.onError?.(
+        'This image is protected by the source site. Save it to your device and drop the file instead.'
+      );
+    }
+  }
+
+  private async loadCrossOriginImageAsFile(url: string): Promise<File> {
+    const nameFromUrl = (() => {
+      try {
+        const u = new URL(url, window.location.href);
+        const base = u.pathname.split('/').pop() || 'dropped-image.png';
+        return base.includes('.') ? base : `${base}.png`;
+      } catch {
+        return 'dropped-image.png';
+      }
+    })();
+
+    // 1. Try CORS fetch first
+    try {
+      const res = await fetch(url, { mode: 'cors' });
+      if (res.ok) {
+        const blob = await res.blob();
+        if (blob.type.startsWith('image/') || blob.size > 0) {
+          return new File([blob], nameFromUrl, { type: blob.type || 'image/png' });
+        }
+      }
+    } catch {
+      // Fall through to Image + crossOrigin='anonymous' check
+    }
+
+    // 2. Fallback: load via HTMLImageElement with crossOrigin = 'anonymous'
+    return new Promise<File>((resolve, reject) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = img.naturalWidth || img.width;
+          canvas.height = img.naturalHeight || img.height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('Canvas context unavailable'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0);
+          // Reading pixels verifies the canvas is not tainted by CORS
+          ctx.getImageData(0, 0, 1, 1);
+          canvas.toBlob((blob) => {
+            if (blob) {
+              resolve(new File([blob], nameFromUrl, { type: 'image/png' }));
+            } else {
+              reject(new Error('Failed to encode dropped image'));
+            }
+          }, 'image/png');
+        } catch {
+          reject(new Error('CORS_TAINTED'));
+        }
+      };
+      img.onerror = () => reject(new Error('CORS_LOAD_FAILED'));
+      img.src = url;
     });
   }
 

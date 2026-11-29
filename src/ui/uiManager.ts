@@ -3,13 +3,20 @@
  * Coordinates all UI components and bridges interactions with the main application loop.
  */
 
+import type { AudioEngineState } from '@/audio';
 import type {
   AppState,
+  AudioFrameData,
+  AudioMappings,
+  AudioSourceType,
   ColorMode,
+  DepthCacheStatus,
   DepthResult,
   ImageItem,
+  Look,
   ModeName,
   OverlayName,
+  ParticleEngine,
   ParticleSettings,
 } from '@/types';
 import { CreditsModal } from './creditsModal';
@@ -17,6 +24,7 @@ import { DepthDebugModal } from './depthDebugModal';
 import { generateAllDemoArt } from './demoArt';
 import { FloatingControls } from './floatingControls';
 import { LoadingOverlay } from './loadingOverlay';
+import { ReframeModal, type ReframeResult } from './reframeModal';
 import { SettingsDrawer } from './settingsDrawer';
 import { TitleScreen } from './titleScreen';
 import { TopBar } from './topBar';
@@ -42,6 +50,19 @@ export interface UIManagerCallbacks {
   onZoomOut?: () => void;
   onZoomReset?: () => void;
   onDriftChange?: (drift: Partial<{ pos: number; angleDeg: number; feather: number }>) => void;
+  getCurrentLook?: () => Look;
+  onApplyLook?: (look: Look) => void;
+  onClearCachedModels?: () => Promise<void>;
+  onGetCacheStatus?: () => Promise<DepthCacheStatus>;
+  onClickToFocusChange?: (active: boolean) => void;
+  getAudioState?: () => AudioEngineState;
+  onAudioSourceSelect?: (source: AudioSourceType) => void;
+  onAudioFileSelect?: (file: File) => void;
+  onAudioTogglePlayPause?: () => void;
+  onAudioSensitivityChange?: (value: number) => void;
+  onAudioMappingToggle?: (band: keyof AudioMappings) => void;
+  getEngine?: () => ParticleEngine;
+  getOverlayCanvas?: () => HTMLCanvasElement;
 }
 
 export class UIManager {
@@ -52,6 +73,7 @@ export class UIManager {
   private loadingOverlay: LoadingOverlay;
   private creditsModal: CreditsModal;
   private depthDebugModal: DepthDebugModal;
+  private reframeModal: ReframeModal;
   private telemetryBadge: TelemetryBadge;
 
   private state: AppState;
@@ -62,6 +84,8 @@ export class UIManager {
   private readonly autoHideDelayMs: number = 3000;
   private activityListeners: Array<() => void> = [];
   private toastEl: HTMLElement;
+  private offlineBannerEl: HTMLElement;
+  private wasOffline: boolean = false;
   private toastTimer: number | null = null;
   private isRecordingActive: boolean = false;
   private isSavingRecording: boolean = false;
@@ -102,6 +126,7 @@ export class UIManager {
         this.showLoading('inferring', 25, 'Generating artistic procedural demo canvases...');
         try {
           const files = await generateAllDemoArt();
+          this.hideLoading();
           this.callbacks.onImagesAdded(files);
         } catch (err) {
           console.error('[UIManager] Failed to generate demo art:', err);
@@ -110,6 +135,9 @@ export class UIManager {
       },
       onClose: () => {
         this.titleScreen.hide();
+      },
+      onError: (msg) => {
+        this.showToast(msg, 4500);
       },
     });
 
@@ -130,6 +158,17 @@ export class UIManager {
       onZoomOut: () => this.callbacks.onZoomOut?.(),
       onZoomReset: () => this.callbacks.onZoomReset?.(),
       onDriftChange: (drift) => this.callbacks.onDriftChange?.(drift),
+      getCurrentLook: this.callbacks.getCurrentLook,
+      onApplyLook: (look) => this.callbacks.onApplyLook?.(look),
+      onShowToast: (msg) => this.showToast(msg),
+      getAudioState: this.callbacks.getAudioState,
+      onAudioSourceSelect: this.callbacks.onAudioSourceSelect,
+      onAudioFileSelect: this.callbacks.onAudioFileSelect,
+      onAudioTogglePlayPause: this.callbacks.onAudioTogglePlayPause,
+      onAudioSensitivityChange: this.callbacks.onAudioSensitivityChange,
+      onAudioMappingToggle: this.callbacks.onAudioMappingToggle,
+      getEngine: this.callbacks.getEngine,
+      getOverlayCanvas: this.callbacks.getOverlayCanvas,
       onPopoverToggle: (isOpen) => {
         if (isOpen) {
           this.revealChrome();
@@ -152,6 +191,11 @@ export class UIManager {
           this.toggleDepthDebug();
         }
       },
+      onClearCachedModels: () =>
+        this.callbacks.onClearCachedModels ? this.callbacks.onClearCachedModels() : Promise.resolve(),
+      onGetCacheStatus: this.callbacks.onGetCacheStatus,
+      onClickToFocusChange: (active) => this.callbacks.onClickToFocusChange?.(active),
+      onShowToast: (msg) => this.showToast(msg),
     });
 
     // 5. Loading & Error Overlay
@@ -174,6 +218,9 @@ export class UIManager {
       },
     });
 
+    // 7b. Reframe Crop Modal
+    this.reframeModal = new ReframeModal(main);
+
     // 8. Live Real-Time Telemetry Badge
     this.telemetryBadge = new TelemetryBadge(uiLayer);
     this.telemetryBadge.setDebug(!!this.state.settings.debug);
@@ -184,6 +231,16 @@ export class UIManager {
     this.toastEl.setAttribute('role', 'status');
     this.toastEl.setAttribute('aria-live', 'polite');
     uiLayer.appendChild(this.toastEl);
+
+    // 10. Quiet Offline Notice Banner
+    this.offlineBannerEl = document.createElement('div');
+    this.offlineBannerEl.className = 'offline-banner';
+    this.offlineBannerEl.setAttribute('role', 'status');
+    this.offlineBannerEl.setAttribute('aria-live', 'polite');
+    this.offlineBannerEl.innerHTML =
+      '<span class="offline-banner-dot" aria-hidden="true"></span><span>Offline — cached canvas and local depth remain available</span>';
+    uiLayer.appendChild(this.offlineBannerEl);
+    this.setupNetworkListeners();
 
     // Initial state reflection
     this.update(initialState);
@@ -214,14 +271,18 @@ export class UIManager {
 
   public isAnyOverlayOrModalOpen(): boolean {
     if (this.floatingControls.getIsOverlaysPopoverOpen?.()) return true;
+    if (this.floatingControls.getIsLooksPopoverOpen?.()) return true;
+    if (this.floatingControls.getIsAudioPopoverOpen?.()) return true;
+    if (this.floatingControls.getIsExportPopoverOpen?.()) return true;
     if (this.settingsDrawer.getIsOpen()) return true;
     if (this.creditsModal.getIsOpen()) return true;
     if (this.depthDebugModal.getIsOpen()) return true;
+    if (this.reframeModal.getIsOpen()) return true;
     if (this.titleScreen.isOpen()) return true;
     if (this.state.isLoading) return true;
     if (typeof document !== 'undefined') {
       const activeDialog = document.querySelector(
-        '.popover.open, [data-popover-open="true"], .drawer-backdrop.active, .credits-modal-backdrop.active, .depth-debug-backdrop.active'
+        '.popover.open, [data-popover-open="true"], .drawer-backdrop.active, .credits-modal-backdrop.active, .depth-debug-backdrop.active, .reframe-modal-backdrop.active'
       );
       if (activeDialog) return true;
     }
@@ -434,10 +495,51 @@ export class UIManager {
     return undefined;
   }
 
+  private setupNetworkListeners(): void {
+    const syncNetworkState = () => {
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+      this.offlineBannerEl.classList.toggle('visible', offline);
+      if (offline) {
+        this.wasOffline = true;
+      } else if (this.wasOffline) {
+        this.wasOffline = false;
+        this.showToast('Back online');
+      }
+    };
+
+    window.addEventListener('online', syncNetworkState);
+    window.addEventListener('offline', syncNetworkState);
+    syncNetworkState();
+  }
+
+  public async reframeFile(
+    file: File,
+    queueInfo?: { index: number; total: number }
+  ): Promise<ReframeResult | null> {
+    this.revealChrome();
+    return this.reframeModal.openForFile(file, queueInfo);
+  }
+
   public closeAllModals(): boolean {
     let closedAny = false;
+    if (this.reframeModal.getIsOpen()) {
+      this.reframeModal.cancel();
+      closedAny = true;
+    }
     if (this.floatingControls.getIsOverlaysPopoverOpen()) {
       this.floatingControls.closeOverlaysPopover(true);
+      closedAny = true;
+    }
+    if (this.floatingControls.getIsLooksPopoverOpen()) {
+      this.floatingControls.closeLooksPopover(true);
+      closedAny = true;
+    }
+    if (this.floatingControls.getIsAudioPopoverOpen()) {
+      this.floatingControls.closeAudioPopover(true);
+      closedAny = true;
+    }
+    if (this.floatingControls.getIsExportPopoverOpen()) {
+      this.floatingControls.closeExportPopover(true);
       closedAny = true;
     }
     if (this.depthDebugModal.getIsOpen()) {
@@ -464,6 +566,14 @@ export class UIManager {
 
   public setHandToolActive(active: boolean): void {
     this.floatingControls.setHandToolActive(active);
+  }
+
+  public syncAudioState(): void {
+    this.floatingControls.syncAudioState();
+  }
+
+  public updateAudioMeter(frame: AudioFrameData): void {
+    this.floatingControls.updateAudioMeter(frame);
   }
 
   public setZoom(zoom: number): void {

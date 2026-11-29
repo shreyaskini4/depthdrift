@@ -103,7 +103,34 @@ assert(
 );
 
 // 4. Interactive controls inside .ui-layer have pointer-events: auto
-const controlsSelectorMatch = /\.ui-layer button,\s*\n\.ui-layer \.dock,\s*\n\.ui-layer \.dock-wrapper,\s*\n\.ui-layer \.popover,\s*\n\.ui-layer \.overlays-popover,\s*\n\.ui-layer \.filmstrip,\s*\n\.ui-layer \.filmstrip-thumbnails,\s*\n\.ui-layer \.segmented-control,\s*\n\.ui-layer \.quality-segmented-control,\s*\n\.ui-layer input,\s*\n\.ui-layer select,\s*\n\.ui-layer textarea,\s*\n\.ui-layer label,\s*\n\.ui-layer a,\s*\n\.ui-layer \.floating-actions-dock,\s*\n\.ui-layer \.settings-drawer-panel,\s*\n\.ui-layer \.title-screen-inner,\s*\n\.ui-layer \.credits-modal-panel,\s*\n\.ui-layer \.depth-debug-panel\s*\{\s*\n\s*pointer-events:\s*auto;/s.test(css);
+const controlsBlockMatch = css.match(/(\.ui-layer button[\s\S]*?)\{\s*\n\s*pointer-events:\s*auto;/);
+const requiredControlSelectors = [
+  '.ui-layer button',
+  '.ui-layer .dock',
+  '.ui-layer .dock-wrapper',
+  '.ui-layer .popover',
+  '.ui-layer .overlays-popover',
+  '.ui-layer .looks-popover',
+  '.ui-layer .audio-popover',
+  '.ui-layer .export-popover',
+  '.ui-layer .filmstrip',
+  '.ui-layer .filmstrip-thumbnails',
+  '.ui-layer .segmented-control',
+  '.ui-layer .quality-segmented-control',
+  '.ui-layer input',
+  '.ui-layer select',
+  '.ui-layer textarea',
+  '.ui-layer label',
+  '.ui-layer a',
+  '.ui-layer .floating-actions-dock',
+  '.ui-layer .settings-drawer-panel',
+  '.ui-layer .title-screen-inner',
+  '.ui-layer .credits-modal-panel',
+  '.ui-layer .depth-debug-panel',
+  '.ui-layer .reframe-modal-panel',
+];
+const controlsSelectorMatch = Boolean(controlsBlockMatch) &&
+  requiredControlSelectors.every((sel) => controlsBlockMatch![1].includes(sel));
 
 assert(
   'UI Controls',

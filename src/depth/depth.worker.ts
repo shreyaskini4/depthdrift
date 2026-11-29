@@ -1,66 +1,81 @@
 /**
  * Web Worker for Client-Side Depth Estimation in Drift
- * 
+ *
  * ============================================================================
  * MODEL ATTRIBUTION & LICENSE NOTICE:
- * Target Model: Depth Anything V2 Small ONNX (Quantized Q8)
- * Hugging Face: https://huggingface.co/onnx-community/Depth-Anything-V2-Small-ONNX
- * Model URL: https://huggingface.co/onnx-community/Depth-Anything-V2-Small-ONNX/resolve/main/onnx/model_quantized.onnx
- * Fallback URL: https://huggingface.co/onnx-community/Depth-Anything-V2-Small-ONNX/resolve/main/onnx/model_q8.onnx
- * 
- * Original Authors: Lihe Yang et al. (TikTok / ByteDance / Univ of Hong Kong)
- * License: Apache License 2.0 (Apache-2.0)
- * https://www.apache.org/licenses/LICENSE-2.0
- * 
+ * - Depth Anything V2 Small ONNX (FP16 Desktop WebGPU, Q4F16 Mobile WebGPU, Q8 WASM)
+ *   Repository: onnx-community/Depth-Anything-V2-Small-ONNX
+ *   Original Authors: Lihe Yang et al. (TikTok / ByteDance / Univ of Hong Kong)
+ *   License: Apache License 2.0 (Apache-2.0)
+ *   https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * - Depth Anything V3 Small ONNX (Experimental, FP16 WebGPU, Q8 WASM)
+ *   Repository: en970/depth-anything-v3-small-onnx
+ *   License: Apache License 2.0 (Apache-2.0)
+ *   https://www.apache.org/licenses/LICENSE-2.0
+ *
  * Features:
- * - Cache API persistence under 'drift-models-v1'
+ * - Versioned Cache API persistence under 'drift-models-v2'
  * - Streaming download with percent progress reporting
  * - Automatic retry on network failure
- * - Execution provider fallback: WebGPU -> WASM
- * - ImageNet normalization [0.485, 0.456, 0.406] / [0.229, 0.224, 0.225]
+ * - Execution provider fallback: WebGPU -> WASM -> Heuristic
  * - Min-max depth normalization to [0.0, 1.0] (1.0 = foreground, 0.0 = background)
- * - Offline / Failure Heuristic Fallback (luminance + radial center falloff)
- * - Extensible ModelPipeline architecture (supports FastDepth / alternate models)
  * ============================================================================
  */
 
 import type {
+  DepthModelId,
   DepthProgressEvent,
   DepthWorkerRequest,
   DepthWorkerResponse,
 } from '@/types';
+import { DEFAULT_MODEL_CACHE_NAME, ModelCacheManager } from './cache';
 import {
   CompositeModelPipeline,
-  DEPTH_ANYTHING_V2_CONFIG,
+  getModelConfig,
   HeuristicModelPipeline,
   ONNXModelPipeline,
 } from './pipeline';
 import { computeDepthStats } from './postprocess';
 
-// Worker context abstraction to ensure clean typings in DOM/Worker mixed environments
 interface WorkerContext {
   postMessage(message: DepthWorkerResponse, transfer?: Transferable[]): void;
   onmessage: ((e: MessageEvent<DepthWorkerRequest>) => void) | null;
 }
 
 const workerScope = self as unknown as WorkerContext;
+const cacheManager = new ModelCacheManager(DEFAULT_MODEL_CACHE_NAME);
 
-// Pipeline instance
 let compositePipeline: CompositeModelPipeline | null = null;
+let currentModelId: DepthModelId = 'v2-small';
+let currentCustomUrl: string | undefined;
 
-function getOrCreatePipeline(preferWebGPU: boolean = true, customModelUrl?: string): CompositeModelPipeline {
-  if (compositePipeline) {
+function getOrCreatePipeline(
+  preferWebGPU: boolean = true,
+  modelId: DepthModelId = 'v2-small',
+  customModelUrl?: string
+): CompositeModelPipeline {
+  if (compositePipeline && currentModelId === modelId && currentCustomUrl === customModelUrl) {
     return compositePipeline;
   }
 
-  const primaryConfig = { ...DEPTH_ANYTHING_V2_CONFIG };
+  if (compositePipeline) {
+    compositePipeline.dispose();
+    compositePipeline = null;
+  }
+
+  currentModelId = modelId;
+  currentCustomUrl = customModelUrl;
+
+  const baseConfig = getModelConfig(modelId);
+  const primaryConfig = { ...baseConfig };
   if (customModelUrl) {
     primaryConfig.primaryUrl = customModelUrl;
   }
 
   const primaryPipeline = new ONNXModelPipeline(primaryConfig, {
     preferWebGPU,
-    cacheName: 'drift-models-v1',
+    cacheName: DEFAULT_MODEL_CACHE_NAME,
   });
 
   const heuristicFallback = new HeuristicModelPipeline();
@@ -77,13 +92,14 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
   const request = event.data;
   if (!request || !request.type) return;
 
-  const { type, id, imageBitmap, modelUrl, options } = request;
+  const { type, id, imageBitmap, modelUrl, modelId: reqModelId, options } = request;
+  const resolvedModelId: DepthModelId = reqModelId || options?.modelId || currentModelId || 'v2-small';
 
   try {
     switch (type) {
       case 'INIT': {
         const preferWebGPU = options?.preferWebGPU ?? true;
-        const pipeline = getOrCreatePipeline(preferWebGPU, modelUrl);
+        const pipeline = getOrCreatePipeline(preferWebGPU, resolvedModelId, modelUrl);
 
         const onProgress = (prog: DepthProgressEvent) => {
           const response: DepthWorkerResponse = {
@@ -115,7 +131,7 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
         }
 
         const preferWebGPU = options?.preferWebGPU ?? true;
-        const pipeline = getOrCreatePipeline(preferWebGPU, modelUrl);
+        const pipeline = getOrCreatePipeline(preferWebGPU, resolvedModelId, modelUrl);
 
         if (!pipeline.isReady) {
           await pipeline.init((prog) => {
@@ -127,7 +143,6 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
           });
         }
 
-        // Notify inference beginning
         workerScope.postMessage({
           type: 'INIT_PROGRESS',
           id,
@@ -142,17 +157,14 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
           maxDimension: options?.maxDimension,
         });
 
-        // Tag provider and high-level source
         depthResult.provider = pipeline.provider;
         depthResult.source = pipeline.provider === 'heuristic' ? 'heuristic' : 'model';
 
-        // Dev Telemetry & Logging
         const stats = computeDepthStats(depthResult.data);
         console.log(
-          `[Drift Depth Worker] Depth result: min=${stats.min.toFixed(4)}, max=${stats.max.toFixed(4)}, mean=${stats.mean.toFixed(4)}, std=${stats.std.toFixed(4)} | Provider: ${pipeline.provider.toUpperCase()} | Source: ${depthResult.source.toUpperCase()}`
+          `[Drift Depth Worker] Model=${resolvedModelId} | Depth result: min=${stats.min.toFixed(4)}, max=${stats.max.toFixed(4)}, mean=${stats.mean.toFixed(4)}, std=${stats.std.toFixed(4)} | Provider: ${pipeline.provider.toUpperCase()} | Source: ${depthResult.source.toUpperCase()}`
         );
 
-        // Close input bitmap to free GPU/worker memory
         try {
           imageBitmap.close();
         } catch {
@@ -165,8 +177,28 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
           result: depthResult,
         };
 
-        // Transfer raw depth buffer for zero-copy performance
         workerScope.postMessage(estimateResponse, [depthResult.data.buffer]);
+        break;
+      }
+
+      case 'CLEAR_CACHE': {
+        await cacheManager.clearCachedModels();
+        const cacheStatus = await cacheManager.getCacheStatus();
+        workerScope.postMessage({
+          type: 'CACHE_CLEARED',
+          id,
+          cacheStatus,
+        });
+        break;
+      }
+
+      case 'GET_CACHE_STATUS': {
+        const cacheStatus = await cacheManager.getCacheStatus();
+        workerScope.postMessage({
+          type: 'CACHE_STATUS',
+          id,
+          cacheStatus,
+        });
         break;
       }
 
@@ -177,7 +209,6 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
     const errorMsg = error instanceof Error ? error.message : String(error);
     console.error(`[DepthWorker] Error handling ${type} request [id=${id}]:`, error);
 
-    // If an ImageBitmap was passed, close it
     if (imageBitmap) {
       try {
         imageBitmap.close();

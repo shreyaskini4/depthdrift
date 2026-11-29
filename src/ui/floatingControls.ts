@@ -16,8 +16,22 @@
  *    - Responsive: hides [-] and [+] on narrow screens while keeping [100%] reset visible.
  */
 
-import type { ColorMode, ModeName, OverlayName, OverlaySettings } from '@/types';
+import type { AudioEngineState } from '@/audio';
+import type {
+  AudioFrameData,
+  AudioMappings,
+  AudioSourceType,
+  ColorMode,
+  Look,
+  ModeName,
+  OverlayName,
+  OverlaySettings,
+  ParticleEngine,
+} from '@/types';
+import { AudioPanel } from './audioPanel';
+import { ExportPanel } from './exportPanel';
 import { ICONS } from './icons';
+import { LooksPanel } from './looksPanel';
 
 export interface FloatingControlsOptions {
   onModeSelect: (mode: ModeName) => void;
@@ -33,6 +47,17 @@ export interface FloatingControlsOptions {
   onZoomReset?: () => void;
   onPopoverToggle?: (isOpen: boolean) => void;
   onDriftChange?: (drift: Partial<{ pos: number; angleDeg: number; feather: number }>) => void;
+  getCurrentLook?: () => Look;
+  onApplyLook?: (look: Look) => void;
+  onShowToast?: (message: string) => void;
+  getAudioState?: () => AudioEngineState;
+  onAudioSourceSelect?: (source: AudioSourceType) => void;
+  onAudioFileSelect?: (file: File) => void;
+  onAudioTogglePlayPause?: () => void;
+  onAudioSensitivityChange?: (value: number) => void;
+  onAudioMappingToggle?: (band: keyof AudioMappings) => void;
+  getEngine?: () => ParticleEngine;
+  getOverlayCanvas?: () => HTMLCanvasElement;
 }
 
 const MODES: { name: ModeName; label: string; shortcut: string }[] = [
@@ -112,6 +137,9 @@ export class FloatingControls {
   };
 
   private resizeObserver: ResizeObserver | null = null;
+  private looksPanel: LooksPanel | null = null;
+  private audioPanel: AudioPanel | null = null;
+  private exportPanel: ExportPanel | null = null;
 
   constructor(parent: HTMLElement, options: FloatingControlsOptions) {
     this.options = options;
@@ -164,29 +192,76 @@ export class FloatingControls {
   };
 
   private onDocumentPointerDown = (e: PointerEvent): void => {
-    if (!this.isOverlaysPopoverOpen) return;
     const path = e.composedPath();
-    const popover = this.container.querySelector('.overlays-popover');
-    const triggerBtn = this.container.querySelector('.dock-overlays-btn');
-    if (
-      (popover && path.includes(popover)) ||
-      (triggerBtn && path.includes(triggerBtn))
-    ) {
-      return;
+    if (this.isOverlaysPopoverOpen) {
+      const popover = this.container.querySelector('.overlays-popover');
+      const triggerBtn = this.container.querySelector('.dock-overlays-btn');
+      if (
+        !(popover && path.includes(popover)) &&
+        !(triggerBtn && path.includes(triggerBtn))
+      ) {
+        this.closeOverlaysPopover(true);
+      }
     }
-    this.closeOverlaysPopover(true);
+
+    if (this.looksPanel?.getIsOpen()) {
+      const looksEl = this.looksPanel.getElement();
+      const looksTrigger = this.container.querySelector('.dock-looks-btn');
+      if (!path.includes(looksEl) && !(looksTrigger && path.includes(looksTrigger))) {
+        this.closeLooksPopover(true);
+      }
+    }
+
+    if (this.audioPanel?.getIsOpen()) {
+      const audioEl = this.audioPanel.getElement();
+      const audioTrigger = this.container.querySelector('.dock-audio-btn');
+      if (!path.includes(audioEl) && !(audioTrigger && path.includes(audioTrigger))) {
+        this.closeAudioPopover(true);
+      }
+    }
+
+    if (this.exportPanel?.getIsOpen()) {
+      const exportEl = this.exportPanel.getElement();
+      const exportTrigger = this.container.querySelector('.btn-export-panel');
+      if (!path.includes(exportEl) && !(exportTrigger && path.includes(exportTrigger))) {
+        this.closeExportPopover(true);
+      }
+    }
   };
 
   private onDocumentKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.isOverlaysPopoverOpen) {
-      e.stopPropagation();
-      e.preventDefault();
-      this.closeOverlaysPopover(true);
+    if (e.key === 'Escape') {
+      if (this.exportPanel?.handleEscape()) {
+        e.stopPropagation();
+        e.preventDefault();
+        return;
+      }
+      if (this.audioPanel?.handleEscape()) {
+        e.stopPropagation();
+        e.preventDefault();
+        return;
+      }
+      if (this.looksPanel?.handleEscape()) {
+        e.stopPropagation();
+        e.preventDefault();
+        return;
+      }
+      if (this.isOverlaysPopoverOpen) {
+        e.stopPropagation();
+        e.preventDefault();
+        this.closeOverlaysPopover(true);
+      }
     }
   };
 
   public toggleOverlaysPopover(): void {
-    this.isOverlaysPopoverOpen = !this.isOverlaysPopoverOpen;
+    const next = !this.isOverlaysPopoverOpen;
+    if (next) {
+      this.closeLooksPopover(false);
+      this.closeAudioPopover(false);
+      this.closeExportPopover(false);
+    }
+    this.isOverlaysPopoverOpen = next;
     this.updatePopoverVisibility();
     this.options.onPopoverToggle?.(this.isOverlaysPopoverOpen);
   }
@@ -205,6 +280,77 @@ export class FloatingControls {
 
   public getIsOverlaysPopoverOpen(): boolean {
     return this.isOverlaysPopoverOpen;
+  }
+
+  public toggleLooksPopover(): void {
+    if (!this.looksPanel) return;
+    const willOpen = !this.looksPanel.getIsOpen();
+    if (willOpen) {
+      this.closeOverlaysPopover(false);
+      this.closeAudioPopover(false);
+      this.closeExportPopover(false);
+    }
+    this.looksPanel.toggle();
+  }
+
+  public closeLooksPopover(returnFocus: boolean = false): void {
+    this.looksPanel?.close(returnFocus);
+  }
+
+  public getIsLooksPopoverOpen(): boolean {
+    return this.looksPanel?.getIsOpen() ?? false;
+  }
+
+  public toggleAudioPopover(): void {
+    if (!this.audioPanel) return;
+    const willOpen = !this.audioPanel.getIsOpen();
+    if (willOpen) {
+      this.closeOverlaysPopover(false);
+      this.closeLooksPopover(false);
+      this.closeExportPopover(false);
+    }
+    this.audioPanel.toggle();
+  }
+
+  public closeAudioPopover(returnFocus: boolean = false): void {
+    this.audioPanel?.close(returnFocus);
+  }
+
+  public getIsAudioPopoverOpen(): boolean {
+    return this.audioPanel?.getIsOpen() ?? false;
+  }
+
+  public toggleExportPopover(): void {
+    if (!this.exportPanel) return;
+    const willOpen = !this.exportPanel.getIsOpen();
+    if (willOpen) {
+      this.closeOverlaysPopover(false);
+      this.closeLooksPopover(false);
+      this.closeAudioPopover(false);
+    }
+    this.exportPanel.toggle();
+  }
+
+  public closeExportPopover(returnFocus: boolean = false): void {
+    this.exportPanel?.close(returnFocus);
+  }
+
+  public getIsExportPopoverOpen(): boolean {
+    return this.exportPanel?.getIsOpen() ?? false;
+  }
+
+  public syncAudioState(): void {
+    this.audioPanel?.syncState();
+    this.exportPanel?.syncState();
+    const isAudioActive = (this.options.getAudioState?.().source ?? 'off') !== 'off';
+    const trigger = this.container.querySelector<HTMLButtonElement>('.dock-audio-btn');
+    const dot = this.container.querySelector<HTMLElement>('.dock-audio-dot');
+    trigger?.classList.toggle('has-active', isAudioActive);
+    dot?.classList.toggle('visible', isAudioActive);
+  }
+
+  public updateAudioMeter(frame: AudioFrameData): void {
+    this.audioPanel?.updateMeter(frame);
   }
 
   private updatePopoverVisibility(): void {
@@ -529,6 +675,31 @@ export class FloatingControls {
                 <span class="dock-overlays-dot ${isAnyActive ? 'visible' : ''}" aria-hidden="true"></span>
               </button>
 
+              <!-- Looks Popover Trigger Button -->
+              <button 
+                class="dock-looks-btn" 
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                title="Looks & Sharing"
+                aria-label="Looks & Sharing"
+              >
+                <span class="dock-overlays-icon">${ICONS.sparkles}</span>
+                <span class="dock-overlays-text">Looks</span>
+              </button>
+
+              <!-- Audio Popover Trigger Button -->
+              <button 
+                class="dock-audio-btn" 
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                title="Audio Reactive"
+                aria-label="Audio Reactive"
+              >
+                <span class="dock-overlays-icon">${ICONS.audio}</span>
+                <span class="dock-overlays-text">Audio</span>
+                <span class="dock-audio-dot" aria-hidden="true"></span>
+              </button>
+
               <div class="dock-divider" aria-hidden="true"></div>
 
               <!-- Three 20px round swatches for palette: True, Negative, Paper (ON_WHITE) -->
@@ -594,6 +765,15 @@ export class FloatingControls {
               <button class="action-icon-btn btn-export" aria-label="Export Snapshot (S)" title="Export High-Res Snapshot (S)">
                 ${ICONS.camera}
               </button>
+              <button
+                class="action-icon-btn btn-export-panel"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+                aria-label="Export Video and Stills"
+                title="Export Video & Stills"
+              >
+                ${ICONS.download}
+              </button>
               <button class="action-icon-btn btn-settings" aria-label="Settings Drawer (O)" title="Open Settings (O)">
                 ${ICONS.settings}
               </button>
@@ -607,7 +787,114 @@ export class FloatingControls {
     `;
 
     this.bindEvents();
+    this.mountLooksPanel();
+    this.mountAudioPanel();
+    this.mountExportPanel();
     this.updateScrollMask();
+  }
+
+  private mountLooksPanel(): void {
+    const dockWrapper = this.container.querySelector<HTMLElement>('.dock-wrapper');
+    if (!dockWrapper) return;
+    if (this.looksPanel) {
+      this.looksPanel.dispose();
+    }
+    this.looksPanel = new LooksPanel(dockWrapper, {
+      getCurrentLook: () => {
+        if (this.options.getCurrentLook) {
+          return this.options.getCurrentLook();
+        }
+        return {
+          v: 1,
+          mode: this.currentMode,
+          colorMode: this.currentColorMode,
+          intensity: 1.35,
+          pointSize: 1.0,
+          depthScale: 0.3,
+          noiseSpeed: 0.6,
+          noiseFrequency: 1.2,
+          noiseStrength: 0.8,
+          splashStrength: 1.5,
+          overlays: this.overlaySettings,
+          drift: { x: this.currentDrift.pos, y: this.currentDrift.angleDeg, feather: this.currentDrift.feather },
+          depth: { gamma: 1, contrast: 1, nearClip: 0, farClip: 1, invert: false, edgeSmooth: 0.4 },
+          dof: { amount: 0, focus: 0.5, range: 0.12 },
+          bloom: { enabled: false, strength: 0.6, threshold: 0.6 },
+          view: { zoom: this.currentZoom, panX: 0, panY: 0, yaw: 0, pitch: 0 },
+        };
+      },
+      onApplyLook: (look) => this.options.onApplyLook?.(look),
+      onShowToast: (msg) => this.options.onShowToast?.(msg),
+      getTriggerButton: () => this.container.querySelector<HTMLButtonElement>('.dock-looks-btn'),
+      onToggleChange: (isOpen) => {
+        const trigger = this.container.querySelector<HTMLButtonElement>('.dock-looks-btn');
+        if (trigger) {
+          trigger.classList.toggle('popover-open', isOpen);
+          trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        }
+        this.options.onPopoverToggle?.(isOpen);
+      },
+    });
+  }
+
+  private mountAudioPanel(): void {
+    const dockWrapper = this.container.querySelector<HTMLElement>('.dock-wrapper');
+    if (!dockWrapper) return;
+    if (this.audioPanel) {
+      this.audioPanel.dispose();
+    }
+    this.audioPanel = new AudioPanel(dockWrapper, {
+      getState: () =>
+        this.options.getAudioState?.() ?? {
+          source: 'off',
+          sensitivity: 1.0,
+          mappings: { bass: true, mid: true, treble: true },
+          error: null,
+          fileName: null,
+          isPlaying: false,
+        },
+      onSelectSource: (source) => this.options.onAudioSourceSelect?.(source),
+      onSelectFile: (file) => this.options.onAudioFileSelect?.(file),
+      onTogglePlayPause: () => this.options.onAudioTogglePlayPause?.(),
+      onSensitivityChange: (value) => this.options.onAudioSensitivityChange?.(value),
+      onMappingToggle: (band) => this.options.onAudioMappingToggle?.(band),
+      getTriggerButton: () => this.container.querySelector<HTMLButtonElement>('.dock-audio-btn'),
+      onToggleChange: (isOpen) => {
+        const trigger = this.container.querySelector<HTMLButtonElement>('.dock-audio-btn');
+        if (trigger) {
+          trigger.classList.toggle('popover-open', isOpen);
+          trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        }
+        this.options.onPopoverToggle?.(isOpen);
+      },
+    });
+  }
+
+  private mountExportPanel(): void {
+    const wrapper = this.container.querySelector<HTMLElement>('.bottom-right-floating-wrapper');
+    if (!wrapper || !this.options.getEngine || !this.options.getOverlayCanvas) return;
+    if (this.exportPanel) {
+      this.exportPanel.dispose();
+    }
+    const getEngine = this.options.getEngine;
+    const getOverlayCanvas = this.options.getOverlayCanvas;
+    this.exportPanel = new ExportPanel(wrapper, {
+      getEngine,
+      getOverlayCanvas,
+      getColorMode: () => this.currentColorMode,
+      getAudioState: this.options.getAudioState,
+      onToggleRecordVideo: () => this.options.onToggleRecordVideo(),
+      onShowToast: (msg) => this.options.onShowToast?.(msg),
+      getTriggerButton: () => this.container.querySelector<HTMLButtonElement>('.btn-export-panel'),
+      onToggleChange: (isOpen) => {
+        const trigger = this.container.querySelector<HTMLButtonElement>('.btn-export-panel');
+        if (trigger) {
+          trigger.classList.toggle('popover-open', isOpen);
+          trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+        }
+        this.options.onPopoverToggle?.(isOpen);
+      },
+    });
   }
 
   private bindEvents(): void {
@@ -705,6 +992,24 @@ export class FloatingControls {
       this.toggleOverlaysPopover();
     });
 
+    // Looks Popover Trigger
+    const looksTrigger = this.container.querySelector<HTMLButtonElement>('.dock-looks-btn');
+    looksTrigger?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    looksTrigger?.addEventListener('mousedown', (e) => e.stopPropagation());
+    looksTrigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleLooksPopover();
+    });
+
+    // Audio Popover Trigger
+    const audioTrigger = this.container.querySelector<HTMLButtonElement>('.dock-audio-btn');
+    audioTrigger?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    audioTrigger?.addEventListener('mousedown', (e) => e.stopPropagation());
+    audioTrigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleAudioPopover();
+    });
+
     // Popover Close Button
     const popoverCloseBtn = this.container.querySelector<HTMLButtonElement>('.popover-close-btn');
     popoverCloseBtn?.addEventListener('click', (e) => {
@@ -760,6 +1065,14 @@ export class FloatingControls {
     const exportBtn = this.container.querySelector('.btn-export');
     exportBtn?.addEventListener('click', () => this.options.onExport());
 
+    const exportPanelBtn = this.container.querySelector('.btn-export-panel');
+    exportPanelBtn?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    exportPanelBtn?.addEventListener('mousedown', (e) => e.stopPropagation());
+    exportPanelBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleExportPopover();
+    });
+
     const settingsBtn = this.container.querySelector('.btn-settings');
     settingsBtn?.addEventListener('click', () => this.options.onOpenSettings());
 
@@ -768,6 +1081,18 @@ export class FloatingControls {
   }
 
   public dispose(): void {
+    if (this.looksPanel) {
+      this.looksPanel.dispose();
+      this.looksPanel = null;
+    }
+    if (this.audioPanel) {
+      this.audioPanel.dispose();
+      this.audioPanel = null;
+    }
+    if (this.exportPanel) {
+      this.exportPanel.dispose();
+      this.exportPanel = null;
+    }
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;

@@ -3,6 +3,7 @@
  * Technical HUD bracket boxes, target reticles, corner ticks, and collision-free monospace telemetry labels.
  */
 import type { EngineRenderState, OverlaySettings, TrackerPoint } from '../types';
+import { tuneDepth } from '../depth/postprocess';
 import {
   computeTrackerWorldPosition,
   getModeTrackerOpacity,
@@ -160,12 +161,13 @@ export function renderTrackers(
     ) {
       const seed = p.seed ?? ((p.id * 0.1337 + 0.1) % 1.0);
       const sal = p.salience ?? p.intensity;
+      const tunedDepth = renderState.depth ? tuneDepth(p.rawDepth, renderState.depth) : p.z;
 
       // 1. Compute displaced 3D world position
       const worldPos = computeTrackerWorldPosition(
         p.baseX,
         p.baseY,
-        p.rawDepth,
+        tunedDepth,
         seed,
         sal,
         dispParams
@@ -188,7 +190,7 @@ export function renderTrackers(
       px = proj.x;
       py = proj.y;
       alphaMod *= proj.opacityMod;
-      currentZ = p.rawDepth;
+      currentZ = tunedDepth;
     }
 
     if (px < -40 || px > width + 40 || py < -40 || py > height + 40) {

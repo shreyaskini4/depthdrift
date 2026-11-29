@@ -18,6 +18,7 @@ export interface VideoRecorderOptions {
   particleCanvas: HTMLCanvasElement;
   overlayCanvas: HTMLCanvasElement;
   getColorMode: () => ColorMode;
+  getAudioStream?: () => MediaStream | null;
   fps?: number;
   maxDurationSeconds?: number;
   onStatusChange?: (status: RecordingStatus) => void;
@@ -165,6 +166,12 @@ export class VideoRecorder {
     // Capture media stream
     try {
       this.stream = this.compositeCanvas.captureStream(fps);
+      const audioStream = this.options.getAudioStream?.();
+      if (audioStream) {
+        audioStream.getAudioTracks().forEach((track) => {
+          this.stream?.addTrack(track.clone());
+        });
+      }
     } catch (err: unknown) {
       const error = err instanceof Error ? err : new Error(String(err));
       this.options.onError?.(error);
@@ -182,6 +189,9 @@ export class VideoRecorder {
     }
     // High-quality bitrate target
     recorderOptions.videoBitsPerSecond = 8_000_000;
+    if (this.stream.getAudioTracks().length > 0) {
+      recorderOptions.audioBitsPerSecond = 128_000;
+    }
 
     try {
       this.mediaRecorder = new MediaRecorder(this.stream, recorderOptions);

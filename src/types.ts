@@ -23,6 +23,27 @@ export type ColorMode = 'TRUE' | 'NEGATIVE' | 'ON_WHITE';
 
 export type QualityLevel = 'STANDARD' | 'HIGH' | 'ULTRA';
 
+export interface DepthTuningSettings {
+  gamma: number;
+  contrast: number;
+  nearClip: number;
+  farClip: number;
+  invert: boolean;
+  edgeSmooth: number;
+}
+
+export interface DofSettings {
+  amount: number;
+  focus: number;
+  range: number;
+}
+
+export interface BloomSettings {
+  enabled: boolean;
+  strength: number;
+  threshold: number;
+}
+
 export interface OverlaySettings {
   /** Active overlays toggled on/off */
   active: Record<OverlayName, boolean>;
@@ -67,10 +88,49 @@ export interface ParticleSettings {
   overlays: OverlaySettings;
   /** Whether to dynamically adapt particle count to maintain 60 FPS */
   adaptiveFPS: boolean;
+  /** Depth map tone/range tuning */
+  depth: DepthTuningSettings;
+  /** Depth of field post-processing settings */
+  dof: DofSettings;
+  /** Bloom post-processing settings */
+  bloom: BloomSettings;
+  /** Device tilt-to-look parallax toggle */
+  tiltToLook?: boolean;
+  /** Depth estimation model variant */
+  modelId?: 'v2-small' | 'v3-small';
   /** Debug mode flag */
   debug?: boolean;
   /** Center view on subject visual mass / content center (default: true) */
   centerOnContent?: boolean;
+}
+
+export interface Look {
+  v: 1;
+  mode: ModeName;
+  colorMode: ColorMode;
+  intensity: number;
+  pointSize: number;
+  depthScale: number;
+  noiseSpeed: number;
+  noiseFrequency: number;
+  noiseStrength: number;
+  splashStrength: number;
+  overlays: OverlaySettings;
+  /**
+   * Drift bar state:
+   * - `x`: bar position along drift axis in [0..1]
+   * - `y`: drift angle in degrees
+   * - `feather`: dissolve front softness in [0.01..2.0]
+   */
+  drift: { x: number; y: number; feather: number };
+  depth: DepthTuningSettings;
+  dof: DofSettings;
+  bloom: BloomSettings;
+  view: { zoom: number; panX: number; panY: number; yaw: number; pitch: number };
+}
+
+export interface LookApplyOptions {
+  animate?: boolean;
 }
 
 export interface TrackerPoint {
@@ -153,6 +213,7 @@ export interface EngineRenderState {
   driftBar?: DriftBar;
   debug?: boolean;
   contentCenter?: { x: number; y: number };
+  depth?: DepthTuningSettings;
 }
 
 export interface UserDrawingPoint {
@@ -167,22 +228,35 @@ export interface DepthProgressEvent {
   message?: string;
 }
 
+export type DepthModelId = 'v2-small' | 'v3-small';
+
+export interface DepthCacheStatus {
+  supported: boolean;
+  persisted: boolean;
+  cachedCount: number;
+  cachedKeys: string[];
+  usageBytes?: number;
+}
+
 export interface DepthWorkerRequest {
-  type: 'INIT' | 'ESTIMATE';
+  type: 'INIT' | 'ESTIMATE' | 'CLEAR_CACHE' | 'GET_CACHE_STATUS';
   id: string;
   imageBitmap?: ImageBitmap;
   modelUrl?: string;
+  modelId?: DepthModelId;
   options?: {
     preferWebGPU?: boolean;
     maxDimension?: number;
+    modelId?: DepthModelId;
   };
 }
 
 export interface DepthWorkerResponse {
-  type: 'INIT_PROGRESS' | 'INIT_COMPLETE' | 'ESTIMATE_RESULT' | 'ERROR';
+  type: 'INIT_PROGRESS' | 'INIT_COMPLETE' | 'ESTIMATE_RESULT' | 'CACHE_CLEARED' | 'CACHE_STATUS' | 'ERROR';
   id: string;
   result?: DepthResult;
   progress?: DepthProgressEvent;
+  cacheStatus?: DepthCacheStatus;
   error?: string;
 }
 
@@ -195,8 +269,25 @@ export interface DepthEstimator {
     source: ImageBitmap | HTMLImageElement | HTMLCanvasElement | ImageData,
     onProgress?: (progress: DepthProgressEvent) => void
   ): Promise<DepthResult>;
+  setModelId(modelId: DepthModelId): void;
+  getModelId(): DepthModelId;
+  clearCachedModels(): Promise<void>;
+  getCacheStatus(): Promise<DepthCacheStatus>;
   isReady(): boolean;
   dispose(): void;
+}
+
+export interface OfflineRenderOptions {
+  width: number;
+  height: number;
+  fps: number;
+  aspect?: number;
+}
+
+export interface PointCloudData {
+  positions: Float32Array;
+  colors: Float32Array;
+  count: number;
 }
 
 /**
@@ -211,10 +302,14 @@ export interface ParticleEngine {
   ): void;
   setSettings(settings: Partial<ParticleSettings>): void;
   getSettings(): ParticleSettings;
+  onChange(listener: (settings: ParticleSettings) => void): () => void;
+  getLook(): Look;
+  applyLook(look: Look, options?: LookApplyOptions): void;
   setMode(mode: ModeName, transitionDurationMs?: number): void;
   setColorMode(colorMode: ColorMode): void;
   setPointer(x: number, y: number, isDown: boolean): void;
   setOrientation(pitch: number, roll: number): void;
+  setTiltOffset(yawRad: number, pitchRad: number): void;
   addDrawImpulse(points: UserDrawingPoint[]): void;
   resize(width: number, height: number, dpr?: number): void;
   zoomAt(factor: number, ndcX?: number, ndcY?: number): void; // ndc -1..1, y up
@@ -235,7 +330,30 @@ export interface ParticleEngine {
   measureImageCenter?(): { cx: number; cy: number; offsetPx: [number, number] };
   getCenteringDiagnostics?(): Record<string, unknown>;
   setDebug?(debug: boolean): void;
+  setAudioData?(data: AudioFrameData): void;
+  getTunedDepth?(): DepthResult | null;
+  sampleDepthAtScreen?(x: number, y: number): number | null;
+  renderOffline(tSec: number, opts: OfflineRenderOptions): HTMLCanvasElement;
+  getMaxRenderbufferSize(): number;
+  exportPointCloudData(): PointCloudData;
   dispose(): void;
+}
+
+export type AudioSourceType = 'off' | 'mic' | 'file';
+
+export interface AudioMappings {
+  bass: boolean;
+  mid: boolean;
+  treble: boolean;
+}
+
+export interface AudioFrameData {
+  bass: number;
+  mid: number;
+  treble: number;
+  beat: number;
+  beatTriggered?: boolean;
+  mappings?: AudioMappings;
 }
 
 /**
@@ -248,6 +366,7 @@ export interface OverlayRenderer {
   addDrawPoint(x: number, y: number): void;
   clearDrawPoints(): void;
   getDrawPoints(): UserDrawingPoint[];
+  showFocusIndicator?(x: number, y: number): void;
   dispose(): void;
 }
 

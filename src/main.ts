@@ -4,6 +4,7 @@
  */
 
 import './style.css';
+import { AudioEngine } from './audio';
 import { createDepthEstimator, createSyntheticDepth } from './depth';
 import { createParticleEngine } from './engine';
 import { exportSnapshot, VideoRecorder } from './export';
@@ -13,11 +14,19 @@ import type {
   ColorMode,
   DepthProgressEvent,
   ImageItem,
+  Look,
   ModeName,
   OverlayName,
   ParticleSettings,
 } from './types';
-import { GestureController, UIManager } from './ui';
+import {
+  decodeLookFromHash,
+  GestureController,
+  loadCurrentSettingsLook,
+  saveCurrentSettingsLook,
+  TiltController,
+  UIManager,
+} from './ui';
 
 const isCoarse =
   typeof window !== 'undefined' &&
@@ -57,6 +66,26 @@ export const DEFAULT_SETTINGS: ParticleSettings = {
     cropMarks: true,
   },
   adaptiveFPS: true,
+  depth: {
+    gamma: 1,
+    contrast: 1,
+    nearClip: 0,
+    farClip: 1,
+    invert: false,
+    edgeSmooth: 0.4,
+  },
+  dof: {
+    amount: 0,
+    focus: 0.5,
+    range: 0.12,
+  },
+  bloom: {
+    enabled: false,
+    strength: 0.6,
+    threshold: 0.6,
+  },
+  tiltToLook: false,
+  modelId: 'v2-small',
   centerOnContent: true,
 };
 
@@ -118,12 +147,18 @@ class DriftApp {
   private particleEngine!: ReturnType<typeof createParticleEngine>;
   private overlayRenderer!: OverlayRendererImpl;
   private videoRecorder!: VideoRecorder;
+  private audioEngine: AudioEngine = new AudioEngine();
   private uiManager!: UIManager;
   private gestureController!: GestureController;
+  private tiltController!: TiltController;
 
   private animationFrameId: number | null = null;
   private useProceduralFallbackOnly: boolean = false;
+  private clickToFocusActive: boolean = false;
   private canvasResizeObserver: ResizeObserver | null = null;
+  private settingsSaveTimer: number | null = null;
+  private unsubscribeEngineChange: (() => void) | null = null;
+  private unsubscribeAudioChange: (() => void) | null = null;
 
   constructor() {
     this.particleCanvas = document.getElementById('particle-canvas') as HTMLCanvasElement;
@@ -139,11 +174,22 @@ class DriftApp {
     window.__driftApp = this;
     this.overlayRenderer = new OverlayRendererImpl(this.overlayCanvas);
 
+    // Restore saved settings from localStorage (unless #look= hash overrides below)
+    const hasLookHash = typeof window !== 'undefined' && window.location.hash.includes('look=');
+    if (!hasLookHash) {
+      const savedLook = loadCurrentSettingsLook();
+      if (savedLook) {
+        this.particleEngine.applyLook(savedLook, { animate: false });
+        this.state.settings = this.particleEngine.getSettings();
+      }
+    }
+
     // Initialize Video Recorder
     this.videoRecorder = new VideoRecorder({
       particleCanvas: this.particleCanvas,
       overlayCanvas: this.overlayCanvas,
       getColorMode: () => this.state.settings.colorMode,
+      getAudioStream: () => this.audioEngine.getAudioStream(),
       fps: 60,
       maxDurationSeconds: 60,
       onStatusChange: (status) => {
@@ -185,6 +231,47 @@ class DriftApp {
       onZoomOut: () => this.particleEngine.zoomAt(0.8, 0, 0),
       onZoomReset: () => this.particleEngine.resetView(),
       onDriftChange: (drift) => this.particleEngine.setDrift(drift),
+      getCurrentLook: () => this.particleEngine.getLook(),
+      onApplyLook: (look) => this.applyLook(look, { animate: true }),
+      onClearCachedModels: () => this.depthEstimator.clearCachedModels(),
+      onGetCacheStatus: () => this.depthEstimator.getCacheStatus(),
+      onClickToFocusChange: (active) => {
+        this.clickToFocusActive = active;
+        this.gestureController.updateCursor();
+      },
+      getAudioState: () => this.audioEngine.getState(),
+      onAudioSourceSelect: (source) => {
+        void this.audioEngine.setSource(source);
+      },
+      onAudioFileSelect: (file) => {
+        void this.audioEngine.loadFile(file);
+      },
+      onAudioTogglePlayPause: () => {
+        void this.audioEngine.togglePlayPause();
+      },
+      onAudioSensitivityChange: (value) => {
+        this.audioEngine.setSensitivity(value);
+      },
+      onAudioMappingToggle: (band) => {
+        const current = this.audioEngine.getMappings();
+        this.audioEngine.setMappings({ [band]: !current[band] });
+      },
+      getEngine: () => this.particleEngine,
+      getOverlayCanvas: () => this.overlayCanvas,
+    });
+
+    this.unsubscribeAudioChange = this.audioEngine.onChange((audioState) => {
+      this.uiManager.syncAudioState();
+      if (audioState.source === 'off') {
+        this.particleEngine.setAudioData?.({
+          bass: 0,
+          mid: 0,
+          treble: 0,
+          beat: 0,
+          beatTriggered: false,
+        });
+        this.uiManager.updateAudioMeter({ bass: 0, mid: 0, treble: 0, beat: 0 });
+      }
     });
 
     // Initialize Viewport Gestures & Interaction Controller
@@ -200,17 +287,52 @@ class DriftApp {
       onHandToolChange: (active) => {
         this.uiManager.setHandToolActive(active);
       },
+      isClickToFocusActive: () => this.clickToFocusActive,
+      onFocusClick: (clientX, clientY) => this.handleClickToFocus(clientX, clientY),
     });
 
+    this.tiltController = new TiltController({
+      onTiltOffset: (yawRad, pitchRad) => {
+        this.particleEngine.setTiltOffset(yawRad, pitchRad);
+      },
+    });
+    this.tiltController.setEnabled(!!this.state.settings.tiltToLook);
+
     this.setupWindowEvents();
-    this.setupOrientationEvents();
     this.setupKeyboardEvents();
+
+    // Persist current settings on engine change (debounced 250ms)
+    this.unsubscribeEngineChange = this.particleEngine.onChange(() => {
+      this.scheduleSaveCurrentSettings();
+      if (this.uiManager.isDepthDebugOpen()) {
+        const current = this.getCurrentImage();
+        const tuned = this.particleEngine.getTunedDepth?.() ?? current?.depthResult;
+        this.uiManager.updateDepthDebug(tuned, current?.fileName);
+      }
+    });
+
+    // Apply #look= URL hash if present (overrides localStorage)
+    void this.restoreLookFromHash();
 
     this.handleResize();
     this.startAnimationLoop();
 
     // Start background model download & initialization
     this.initDepthModel();
+  }
+
+  private handleClickToFocus(clientX: number, clientY: number): void {
+    const sampledFocus = this.particleEngine.sampleDepthAtScreen?.(clientX, clientY);
+    if (sampledFocus === null || sampledFocus === undefined) return;
+    this.particleEngine.setSettings({
+      dof: {
+        ...this.state.settings.dof,
+        focus: sampledFocus,
+      },
+    });
+    this.state.settings = this.particleEngine.getSettings();
+    this.uiManager.update({ settings: this.state.settings });
+    this.overlayRenderer.showFocusIndicator?.(clientX, clientY);
   }
 
   /**
@@ -268,7 +390,7 @@ class DriftApp {
   }
 
   /**
-   * Ingests up to 4 image files and enqueues them for depth processing.
+   * Ingests up to 4 image files, presents the Reframe step, and enqueues them for depth processing.
    */
   private async addImages(files: File[]): Promise<void> {
     if (!files || files.length === 0) return;
@@ -276,10 +398,35 @@ class DriftApp {
     // Limit to max 4 images total
     const remainingSlots = Math.max(0, 4 - this.state.images.length);
     const toAdd = files.slice(0, remainingSlots > 0 ? remainingSlots : 4);
+    if (toAdd.length === 0) return;
 
-    if (toAdd.length === 0) {
+    const reframedItems: Array<{ file: File; imageBitmap: ImageBitmap; previewUrl: string }> = [];
+
+    for (let i = 0; i < toAdd.length; i++) {
+      const file = toAdd[i];
+      const reframed = await this.uiManager.reframeFile(file, {
+        index: i,
+        total: toAdd.length,
+      });
+      if (!reframed) {
+        break;
+      }
+      reframedItems.push({
+        file,
+        imageBitmap: reframed.imageBitmap,
+        previewUrl: reframed.previewUrl,
+      });
+    }
+
+    if (reframedItems.length === 0) {
+      if (this.state.images.length === 0) {
+        this.uiManager.update({ images: this.state.images });
+      }
+      return;
+    }
+
+    if (remainingSlots === 0) {
       // If already at 4, replace from beginning and free memory
-      toAdd.push(...files.slice(0, 4));
       this.state.images.forEach((img) => disposeImageItem(img));
       this.state.images = [];
       this.state.currentIndex = -1;
@@ -287,24 +434,13 @@ class DriftApp {
 
     const startIndex = this.state.images.length;
 
-    for (let i = 0; i < toAdd.length; i++) {
-      const file = toAdd[i];
-      const previewUrl = URL.createObjectURL(file);
-      let bitmap: ImageBitmap;
-
-      try {
-        bitmap = await createImageBitmap(file);
-      } catch (err) {
-        console.error('[Drift] Could not create ImageBitmap from file:', file.name, err);
-        continue;
-      }
-
+    for (const entry of reframedItems) {
       const item: ImageItem = {
         id: `img_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        fileName: file.name,
-        fileSize: file.size,
-        imageBitmap: bitmap,
-        previewUrl,
+        fileName: entry.file.name,
+        fileSize: entry.file.size,
+        imageBitmap: entry.imageBitmap,
+        previewUrl: entry.previewUrl,
         status: 'pending',
       };
 
@@ -378,7 +514,10 @@ class DriftApp {
       const current = this.state.images[this.state.currentIndex];
       if (current && current.id === item.id) {
         this.particleEngine.setImage(item.imageBitmap, depthResult);
-        this.uiManager.updateDepthDebug(depthResult, item.fileName);
+        this.uiManager.updateDepthDebug(
+          this.particleEngine.getTunedDepth?.() ?? depthResult,
+          item.fileName
+        );
       }
     } catch (err) {
       console.warn('[Drift] Depth estimation failed, using procedural fallback:', err);
@@ -414,7 +553,10 @@ class DriftApp {
 
     if (item.depthResult) {
       this.particleEngine.setImage(item.imageBitmap, item.depthResult);
-      this.uiManager.updateDepthDebug(item.depthResult, item.fileName);
+      this.uiManager.updateDepthDebug(
+        this.particleEngine.getTunedDepth?.() ?? item.depthResult,
+        item.fileName
+      );
     }
 
     this.uiManager.updateImages(this.state.images, index);
@@ -499,11 +641,64 @@ class DriftApp {
       };
     }
 
-    Object.assign(this.state.settings, partial);
+    if (partial.depth) {
+      this.state.settings.depth = {
+        ...this.state.settings.depth,
+        ...partial.depth,
+      };
+    }
+
+    const prevModelId = this.state.settings.modelId ?? 'v2-small';
+    const { overlays: _ov, depth: _dp, ...rest } = partial;
+    Object.assign(this.state.settings, rest);
     this.particleEngine.setSettings(this.state.settings);
+    this.tiltController?.setEnabled(!!this.state.settings.tiltToLook);
     this.state.settings.overlays = this.particleEngine.getSettings().overlays;
     this.uiManager.update({ settings: this.state.settings });
+
+    if (partial.modelId && partial.modelId !== prevModelId) {
+      this.depthEstimator.setModelId(partial.modelId);
+      const current = this.getCurrentImage();
+      if (current && !this.useProceduralFallbackOnly) {
+        void this.processImageDepth(current);
+      } else {
+        void this.initDepthModel();
+      }
+    }
   }
+
+  /**
+   * Applies a Look preset or shared Look to the engine and syncs UI state.
+   */
+  public applyLook(look: Look, options: { animate?: boolean } = { animate: true }): void {
+    this.particleEngine.applyLook(look, options);
+    this.state.settings = this.particleEngine.getSettings();
+    this.tiltController?.setEnabled(!!this.state.settings.tiltToLook);
+    this.uiManager.update({ settings: this.state.settings });
+    this.gestureController?.updateCursor();
+  }
+
+  private scheduleSaveCurrentSettings(): void {
+    if (this.settingsSaveTimer !== null) {
+      window.clearTimeout(this.settingsSaveTimer);
+    }
+    this.settingsSaveTimer = window.setTimeout(() => {
+      this.settingsSaveTimer = null;
+      saveCurrentSettingsLook(this.particleEngine.getLook());
+    }, 250);
+  }
+
+  private async restoreLookFromHash(): Promise<void> {
+    if (typeof window === 'undefined' || !window.location.hash) return;
+    const look = await decodeLookFromHash(window.location.hash);
+    if (look) {
+      this.applyLook(look, { animate: false });
+    }
+  }
+
+  private onHashChange = (): void => {
+    void this.restoreLookFromHash();
+  };
 
   /**
    * Resets simulation settings to default values.
@@ -511,6 +706,7 @@ class DriftApp {
   public resetSettings(): void {
     this.state.settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
     this.particleEngine.setSettings(this.state.settings);
+    this.tiltController?.setEnabled(!!this.state.settings.tiltToLook);
     this.state.settings.overlays = this.particleEngine.getSettings().overlays;
     this.particleEngine.setMode(this.state.settings.mode);
     this.particleEngine.setColorMode(this.state.settings.colorMode);
@@ -548,7 +744,8 @@ class DriftApp {
    */
   public toggleDepthDebugView(): void {
     const current = this.getCurrentImage();
-    this.uiManager.toggleDepthDebug(current?.depthResult, current?.fileName);
+    const tuned = this.particleEngine.getTunedDepth?.() ?? current?.depthResult;
+    this.uiManager.toggleDepthDebug(tuned, current?.fileName);
   }
 
   private getCurrentImage(): ImageItem | undefined {
@@ -556,23 +753,6 @@ class DriftApp {
       return this.state.images[this.state.currentIndex];
     }
     return undefined;
-  }
-
-  private setupOrientationEvents(): void {
-    if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
-      window.addEventListener(
-        'deviceorientation',
-        (e: DeviceOrientationEvent) => {
-          if (e.beta !== null && e.gamma !== null) {
-            // Beta: pitch [-180, 180], Gamma: roll [-90, 90]
-            const pitch = (e.beta / 180) * Math.PI * 0.5;
-            const roll = (e.gamma / 90) * Math.PI * 0.5;
-            this.particleEngine.setOrientation(pitch, roll);
-          }
-        },
-        { passive: true }
-      );
-    }
   }
 
   private setupKeyboardEvents(): void {
@@ -641,6 +821,7 @@ class DriftApp {
 
   private setupWindowEvents(): void {
     window.addEventListener('resize', () => this.handleResize());
+    window.addEventListener('hashchange', this.onHashChange);
 
     if (typeof ResizeObserver !== 'undefined' && this.particleCanvas) {
       this.canvasResizeObserver = new ResizeObserver((entries) => {
@@ -673,6 +854,16 @@ class DriftApp {
     const loop = (timestamp: number) => {
       this.animationFrameId = requestAnimationFrame(loop);
 
+      // 0. Sample on-device audio when active
+      if (this.audioEngine.isActive()) {
+        const frame = this.audioEngine.update(timestamp);
+        this.particleEngine.setAudioData?.({
+          ...frame,
+          mappings: this.audioEngine.getMappings(),
+        });
+        this.uiManager.updateAudioMeter(frame);
+      }
+
       // 1. Render 3D particle state
       const renderState = this.particleEngine.render(timestamp);
 
@@ -692,6 +883,20 @@ class DriftApp {
   }
 
   public dispose(): void {
+    window.removeEventListener('hashchange', this.onHashChange);
+    if (this.unsubscribeEngineChange) {
+      this.unsubscribeEngineChange();
+      this.unsubscribeEngineChange = null;
+    }
+    if (this.unsubscribeAudioChange) {
+      this.unsubscribeAudioChange();
+      this.unsubscribeAudioChange = null;
+    }
+    this.audioEngine.dispose();
+    if (this.settingsSaveTimer !== null) {
+      window.clearTimeout(this.settingsSaveTimer);
+      this.settingsSaveTimer = null;
+    }
     if (this.canvasResizeObserver) {
       this.canvasResizeObserver.disconnect();
       this.canvasResizeObserver = null;
@@ -700,6 +905,7 @@ class DriftApp {
       cancelAnimationFrame(this.animationFrameId);
     }
     this.gestureController.dispose();
+    this.tiltController?.dispose();
     this.videoRecorder.dispose();
     this.particleEngine.dispose();
     this.overlayRenderer.dispose();
@@ -717,6 +923,15 @@ if (document.readyState === 'loading') {
   });
 } else {
   appInstance = new DriftApp();
+}
+
+// Register PWA Service Worker cleanly on window load
+if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((err) => {
+      console.warn('[Drift] Service worker registration failed:', err);
+    });
+  });
 }
 
 export { DriftApp, appInstance };

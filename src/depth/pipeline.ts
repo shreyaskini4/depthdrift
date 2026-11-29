@@ -1,29 +1,34 @@
 /**
  * Extensible Model Pipeline Architecture for Drift
- * 
+ *
  * Model Attribution & License Notice:
- * - Depth Anything V2 Small ONNX (Quantized Q8 and FP16 WebGPU)
+ * - Depth Anything V2 Small ONNX (FP16 Desktop WebGPU, Q4F16 Mobile WebGPU, Q8 WASM)
  *   Repository: onnx-community/Depth-Anything-V2-Small-ONNX
  *   Original Authors: Lihe Yang et al. (TikTok / ByteDance / Univ of Hong Kong)
  *   License: Apache License 2.0 (Apache-2.0)
  *   https://www.apache.org/licenses/LICENSE-2.0
- * 
+ *
+ * - Depth Anything V3 Small ONNX (Experimental, FP16 WebGPU, Q8 WASM)
+ *   Repository: en970/depth-anything-v3-small-onnx
+ *   License: Apache License 2.0 (Apache-2.0)
+ *   https://www.apache.org/licenses/LICENSE-2.0
+ *
  * Provides:
- * - IModelPipeline abstraction
- * - ONNXModelPipeline (with WebGPU -> WASM fallback & Cache API integration)
+ * - ONNXModelPipeline (device-aware WebGPU -> WASM fallback & versioned Cache API)
  * - HeuristicModelPipeline (procedural / offline fallback)
  * - CompositeModelPipeline (orchestration with automatic fallback chains)
  */
 
 import * as ort from 'onnxruntime-web/webgpu';
 import type {
+  DepthModelId,
   DepthProgressEvent,
   DepthResult,
   ExecutionProvider,
   ModelConfig,
   ModelPipeline,
 } from './types';
-import { ModelCacheManager } from './cache';
+import { DEFAULT_MODEL_CACHE_NAME, ModelCacheManager } from './cache';
 import { preprocessImage } from './preprocess';
 import { postprocessDepthTensor } from './postprocess';
 import { createSyntheticDepth } from './synthetic';
@@ -40,28 +45,45 @@ try {
 
 /**
  * Verified Hugging Face ONNX Model URLs for Depth Anything V2 Small.
- * - WebGPU: FP16 ONNX weights
- * - WASM: Q8 Quantized ONNX weights
+ * - Desktop WebGPU: FP16 ONNX weights (model_fp16.onnx + model_fp16.onnx_data)
+ * - Mobile WebGPU: Q4F16 ONNX weights (model_q4f16.onnx + model_q4f16.onnx_data)
+ * - WASM: Q8 Quantized ONNX weights (model_quantized.onnx + model_quantized.onnx_data)
  */
 export const HF_MODEL_FP16_URL =
   'https://huggingface.co/onnx-community/Depth-Anything-V2-Small-ONNX/resolve/main/onnx/model_fp16.onnx';
+export const HF_MODEL_Q4F16_URL =
+  'https://huggingface.co/onnx-community/Depth-Anything-V2-Small-ONNX/resolve/main/onnx/model_q4f16.onnx';
 export const HF_MODEL_Q8_URL =
   'https://huggingface.co/onnx-community/Depth-Anything-V2-Small-ONNX/resolve/main/onnx/model_quantized.onnx';
 
 /**
- * Depth Anything V2 Small configuration.
+ * Verified Hugging Face ONNX Model URLs for Depth Anything V3 Small (Experimental).
+ * Repository: en970/depth-anything-v3-small-onnx (Apache-2.0)
+ * - WebGPU: model_fp16.onnx (self-contained)
+ * - WASM: model_quantized.onnx (self-contained)
+ */
+export const HF_V3_MODEL_FP16_URL =
+  'https://huggingface.co/en970/depth-anything-v3-small-onnx/resolve/main/onnx/model_fp16.onnx';
+export const HF_V3_MODEL_Q8_URL =
+  'https://huggingface.co/en970/depth-anything-v3-small-onnx/resolve/main/onnx/model_quantized.onnx';
+
+/**
+ * Depth Anything V2 Small configuration (Standard, Default).
  * License: Apache-2.0
  */
 export const DEPTH_ANYTHING_V2_CONFIG: ModelConfig = {
   id: 'depth-anything-v2-small',
+  modelId: 'v2-small',
   name: 'Depth Anything V2 Small',
   primaryUrl: HF_MODEL_FP16_URL,
+  mobileWebGpuUrl: HF_MODEL_Q4F16_URL,
   wasmUrl: HF_MODEL_Q8_URL,
   fallbackUrls: [HF_MODEL_Q8_URL],
   license: 'Apache-2.0',
   licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0',
   inputWidth: 518,
   inputHeight: 518,
+  inputRank: 4,
   mean: [0.485, 0.456, 0.406],
   std: [0.229, 0.224, 0.225],
   layout: 'NCHW',
@@ -69,27 +91,53 @@ export const DEPTH_ANYTHING_V2_CONFIG: ModelConfig = {
 };
 
 /**
- * FastDepth lightweight alternative configuration (for extensibility demonstration).
+ * Depth Anything V3 Small configuration (Experimental).
+ * Takes rank-5 input [1, 1, 3, H, W] and outputs direct depth (large = far),
+ * so outputType is 'metric' to invert polarity to match V2 Small (1.0 = near, 0.0 = far).
+ * License: Apache-2.0
  */
-export const FAST_DEPTH_CONFIG: ModelConfig = {
-  id: 'fast-depth-small',
-  name: 'FastDepth Mobile ONNX',
-  primaryUrl:
-    'https://huggingface.co/onnx-community/fastdepth-onnx/resolve/main/model.onnx',
-  fallbackUrls: [],
+export const DEPTH_ANYTHING_V3_CONFIG: ModelConfig = {
+  id: 'depth-anything-v3-small',
+  modelId: 'v3-small',
+  name: 'Depth Anything V3 Small (Experimental)',
+  primaryUrl: HF_V3_MODEL_FP16_URL,
+  wasmUrl: HF_V3_MODEL_Q8_URL,
+  fallbackUrls: [HF_V3_MODEL_Q8_URL],
   license: 'Apache-2.0',
   licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0',
-  inputWidth: 224,
-  inputHeight: 224,
+  inputWidth: 518,
+  inputHeight: 518,
+  inputRank: 5,
   mean: [0.485, 0.456, 0.406],
   std: [0.229, 0.224, 0.225],
   layout: 'NCHW',
   outputType: 'metric',
 };
 
+export function getModelConfig(modelId: DepthModelId = 'v2-small'): ModelConfig {
+  return modelId === 'v3-small' ? DEPTH_ANYTHING_V3_CONFIG : DEPTH_ANYTHING_V2_CONFIG;
+}
+
+/**
+ * Detect mobile devices inside both Window and Web Worker contexts.
+ */
+export function isMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const nav = navigator as Navigator & { userAgentData?: { mobile?: boolean } };
+  if (nav.userAgentData && typeof nav.userAgentData.mobile === 'boolean') {
+    return nav.userAgentData.mobile;
+  }
+  const ua = navigator.userAgent || '';
+  return /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobi/i.test(ua);
+}
+
+interface SessionMetadataShape {
+  dimensions?: ReadonlyArray<number | string>;
+}
+
 /**
  * Standard ONNX Runtime Depth Model Pipeline.
- * Supports WebGPU (FP16) with resilient WASM (Q8) session recreation and inference retry.
+ * Supports device-aware WebGPU (FP16 desktop / Q4F16 mobile) with resilient WASM (Q8) fallback.
  */
 export class ONNXModelPipeline implements ModelPipeline {
   public readonly id: string;
@@ -98,6 +146,7 @@ export class ONNXModelPipeline implements ModelPipeline {
   private readonly cacheManager: ModelCacheManager;
   private session: ort.InferenceSession | null = null;
   private activeProvider: ExecutionProvider = 'wasm';
+  private activeWeightTag: string = 'q8';
   private ready: boolean = false;
   private preferWebGPU: boolean = true;
 
@@ -109,32 +158,54 @@ export class ONNXModelPipeline implements ModelPipeline {
     this.id = config.id;
     this.name = config.name;
     this.preferWebGPU = options.preferWebGPU ?? true;
-    this.cacheManager = new ModelCacheManager(options.cacheName || 'drift-models-v1');
+    this.cacheManager = new ModelCacheManager(options.cacheName || DEFAULT_MODEL_CACHE_NAME);
   }
 
   public get provider(): ExecutionProvider {
     return this.activeProvider;
   }
 
+  public get weightTag(): string {
+    return this.activeWeightTag;
+  }
+
   public get isReady(): boolean {
     return this.ready && this.session !== null;
   }
 
-  private async createSessionForProvider(
+  private getCandidateUrlsForProvider(
+    targetProvider: 'webgpu' | 'wasm'
+  ): Array<{ url: string; label: string }> {
+    if (targetProvider === 'wasm') {
+      return [{ url: this.config.wasmUrl || this.config.primaryUrl, label: 'Q8' }];
+    }
+
+    const mobile = isMobileDevice();
+    if (mobile && this.config.mobileWebGpuUrl) {
+      return [
+        { url: this.config.mobileWebGpuUrl, label: 'Q4F16' },
+        { url: this.config.primaryUrl, label: 'FP16' },
+      ];
+    }
+
+    return [{ url: this.config.primaryUrl, label: 'FP16' }];
+  }
+
+  private async createSessionForUrl(
     targetProvider: 'webgpu' | 'wasm',
+    modelUrl: string,
+    weightLabel: string,
     onProgress?: (event: DepthProgressEvent) => void
   ): Promise<ort.InferenceSession> {
-    const isGpu = targetProvider === 'webgpu';
-    const modelUrl = isGpu ? this.config.primaryUrl : (this.config.wasmUrl || this.config.primaryUrl);
-
     if (onProgress) {
       onProgress({
         stage: 'downloading',
         progress: 10,
-        message: `Loading ${this.name} (${isGpu ? 'FP16 WebGPU' : 'Q8 WASM'})...`,
+        message: `Loading ${this.name} (${weightLabel} ${targetProvider.toUpperCase()})...`,
       });
     }
 
+    const expectExternalData = this.config.modelId === 'v2-small';
     const { modelBuffer, externalData } = await this.cacheManager.getModelWithExternalData(
       modelUrl,
       (dl) => {
@@ -142,10 +213,12 @@ export class ONNXModelPipeline implements ModelPipeline {
           onProgress({
             stage: 'downloading',
             progress: Math.min(85, Math.round(dl.percent * 0.85)),
-            message: `Downloading ${isGpu ? 'FP16' : 'Q8'} weights (${Math.round(dl.loaded / (1024 * 1024))} MB)...`,
+            message: `Downloading ${weightLabel} weights (${Math.round(dl.loaded / (1024 * 1024))} MB)...`,
           });
         }
-      }
+      },
+      this.config.modelId,
+      expectExternalData
     );
 
     if (onProgress) {
@@ -170,8 +243,38 @@ export class ONNXModelPipeline implements ModelPipeline {
 
     const session = await ort.InferenceSession.create(modelBuffer, sessionOptions);
     this.activeProvider = targetProvider;
-    console.log(`[ONNXModelPipeline] Active execution provider: ${targetProvider.toUpperCase()} (${isGpu ? 'FP16' : 'Q8'})`);
+    this.activeWeightTag = weightLabel.toLowerCase();
+    console.log(
+      `[ONNXModelPipeline] Active ${this.name} provider: ${targetProvider.toUpperCase()} (${weightLabel})`
+    );
     return session;
+  }
+
+  private async createSessionForProvider(
+    targetProvider: 'webgpu' | 'wasm',
+    onProgress?: (event: DepthProgressEvent) => void
+  ): Promise<ort.InferenceSession> {
+    const candidates = this.getCandidateUrlsForProvider(targetProvider);
+    let lastError: unknown = null;
+
+    for (const candidate of candidates) {
+      try {
+        return await this.createSessionForUrl(
+          targetProvider,
+          candidate.url,
+          candidate.label,
+          onProgress
+        );
+      } catch (err) {
+        lastError = err;
+        console.warn(
+          `[ONNXModelPipeline] Failed ${targetProvider.toUpperCase()} (${candidate.label}) at ${candidate.url}:`,
+          err
+        );
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
   public async init(onProgress?: (event: DepthProgressEvent) => void): Promise<void> {
@@ -182,19 +285,20 @@ export class ONNXModelPipeline implements ModelPipeline {
       return;
     }
 
-    const canAttemptWebGPU = this.preferWebGPU && typeof navigator !== 'undefined' && 'gpu' in navigator && !!navigator.gpu;
+    const canAttemptWebGPU =
+      this.preferWebGPU && typeof navigator !== 'undefined' && 'gpu' in navigator && !!navigator.gpu;
 
-    // Attempt 1: WebGPU execution provider with FP16 model
+    // Attempt 1: WebGPU execution provider (FP16 on desktop, Q4F16 -> FP16 on mobile)
     if (canAttemptWebGPU) {
       try {
-        console.log('[ONNXModelPipeline] Attempting WebGPU initialization (FP16 model)...');
+        console.log(`[ONNXModelPipeline] Attempting WebGPU initialization for ${this.name}...`);
         this.session = await this.createSessionForProvider('webgpu', onProgress);
         this.ready = true;
         if (onProgress) {
           onProgress({
             stage: 'ready',
             progress: 100,
-            message: `${this.name} initialized with WebGPU provider (FP16).`,
+            message: `${this.name} initialized with WebGPU (${this.activeWeightTag.toUpperCase()}).`,
           });
         }
         return;
@@ -206,7 +310,7 @@ export class ONNXModelPipeline implements ModelPipeline {
 
     // Attempt 2: WASM execution provider with Q8 model
     try {
-      console.log('[ONNXModelPipeline] Initializing with WASM provider (Q8 model)...');
+      console.log(`[ONNXModelPipeline] Initializing ${this.name} with WASM provider (Q8)...`);
       this.session = await this.createSessionForProvider('wasm', onProgress);
       this.ready = true;
       if (onProgress) {
@@ -223,6 +327,47 @@ export class ONNXModelPipeline implements ModelPipeline {
     }
   }
 
+  /**
+   * Inspect session metadata to determine expected input rank and spatial dimensions.
+   */
+  private resolveInputSpec(inputName: string): {
+    rank: 4 | 5;
+    targetWidth: number;
+    targetHeight: number;
+  } {
+    let rank: 4 | 5 = this.config.inputRank ?? 4;
+    let targetWidth = this.config.inputWidth;
+    let targetHeight = this.config.inputHeight;
+
+    try {
+      const metadataMap = (
+        this.session as unknown as {
+          inputMetadata?: Record<string, SessionMetadataShape> | SessionMetadataShape[];
+        }
+      )?.inputMetadata;
+
+      const meta = Array.isArray(metadataMap)
+        ? metadataMap[0]
+        : metadataMap?.[inputName];
+
+      if (meta?.dimensions && meta.dimensions.length >= 4) {
+        if (meta.dimensions.length === 5) {
+          rank = 5;
+        } else if (meta.dimensions.length === 4) {
+          rank = 4;
+        }
+        const hDim = meta.dimensions[meta.dimensions.length - 2];
+        const wDim = meta.dimensions[meta.dimensions.length - 1];
+        if (typeof hDim === 'number' && hDim > 0) targetHeight = hDim;
+        if (typeof wDim === 'number' && wDim > 0) targetWidth = wDim;
+      }
+    } catch {
+      // Fallback to static model config
+    }
+
+    return { rank, targetWidth, targetHeight };
+  }
+
   private async runInference(
     imageBitmap: ImageBitmap,
     options?: { maxDimension?: number }
@@ -231,30 +376,41 @@ export class ONNXModelPipeline implements ModelPipeline {
       throw new Error(`Pipeline ${this.name} session is not active.`);
     }
 
-    // 1. Preprocess Image
-    const { tensor, originalWidth, originalHeight } = preprocessImage(imageBitmap, {
-      targetWidth: this.config.inputWidth,
-      targetHeight: this.config.inputHeight,
+    // 1. Determine input node name & expected tensor shape dynamically
+    const inputName = this.session.inputNames[0] || 'pixel_values';
+    const { rank, targetWidth, targetHeight } = this.resolveInputSpec(inputName);
+
+    // 2. Preprocess Image
+    const { tensor: baseTensor, originalWidth, originalHeight } = preprocessImage(imageBitmap, {
+      targetWidth,
+      targetHeight,
       mean: this.config.mean,
       std: this.config.std,
     });
 
-    // 2. Determine input node name dynamically
-    const inputName = this.session.inputNames[0] || 'pixel_values';
+    const inputTensor =
+      rank === 5
+        ? new ort.Tensor('float32', baseTensor.data as Float32Array, [1, 1, 3, targetHeight, targetWidth])
+        : baseTensor;
+
     const feeds: Record<string, ort.Tensor> = {
-      [inputName]: tensor,
+      [inputName]: inputTensor,
     };
 
     // 3. Run Inference
     const outputMap = await this.session.run(feeds);
     const outputName = this.session.outputNames[0] || 'predicted_depth';
-    const outputTensor = outputMap[outputName];
+    const outputTensor =
+      outputMap[outputName] ??
+      outputMap['predicted_depth'] ??
+      outputMap['depth'] ??
+      outputMap['logits'];
 
     if (!outputTensor) {
       throw new Error(`Expected output tensor "${outputName}" not found in model outputs.`);
     }
 
-    // 4. Postprocess Tensor
+    // 4. Postprocess Tensor (invert metric/direct depth so 1.0 = near, 0.0 = far)
     const result = postprocessDepthTensor(outputTensor, originalWidth, originalHeight, {
       invert: this.config.outputType === 'metric',
       resampleToOriginal: true,
@@ -303,7 +459,7 @@ export class ONNXModelPipeline implements ModelPipeline {
       try {
         this.session.release();
       } catch (err) {
-        console.warn(`[ONNXModelPipeline] Error releasing session:`, err);
+        console.warn('[ONNXModelPipeline] Error releasing session:', err);
       }
       this.session = null;
     }
@@ -374,7 +530,7 @@ export class HeuristicModelPipeline implements ModelPipeline {
 
 /**
  * Composite Pipeline with automatic fallback chain:
- * Primary Model (WebGPU FP16) -> WASM Retry (Q8) -> Heuristic Offline Fallback.
+ * Primary Model (WebGPU FP16/Q4F16) -> WASM Retry (Q8) -> Heuristic Offline Fallback.
  */
 export class CompositeModelPipeline implements ModelPipeline {
   public readonly id = 'composite-depth-pipeline';

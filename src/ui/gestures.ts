@@ -28,6 +28,10 @@ export interface GestureControllerOptions {
   onDrawEnd?: () => void;
   /** Callback when Hand tool state changes */
   onHandToolChange?: (active: boolean) => void;
+  /** Function returning whether click-to-focus is active */
+  isClickToFocusActive?: () => boolean;
+  /** Callback when user clicks/taps canvas while click-to-focus is active */
+  onFocusClick?: (clientX: number, clientY: number) => void;
 }
 
 interface ActivePointerInfo {
@@ -457,9 +461,11 @@ export class GestureController {
     this.engine.setPointer(e.clientX, e.clientY, false);
     this.updateCursor();
 
-    // Tap in SPLASH (moved < 5px and duration < 350ms): engine.burstAt(x, y)
+    // Tap in click-to-focus or SPLASH (moved < 5px and duration < 350ms)
     if (!wasDragging && moveDist < 5 && duration < 350) {
-      if (this.options.getMode() === 'SPLASH') {
+      if (this.options.isClickToFocusActive?.()) {
+        this.options.onFocusClick?.(e.clientX, e.clientY);
+      } else if (this.options.getMode() === 'SPLASH') {
         this.engine.burstAt(e.clientX, e.clientY);
       }
     }
@@ -687,7 +693,7 @@ export class GestureController {
       return;
     }
 
-    if (this.options.isDrawActive()) {
+    if (this.options.isDrawActive() || this.options.isClickToFocusActive?.()) {
       this.canvas.style.cursor = 'crosshair';
       return;
     }

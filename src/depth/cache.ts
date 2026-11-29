@@ -1,11 +1,14 @@
 /**
  * Cache API and Resilient Model Downloader for Drift
- * 
- * Manages model caching under CacheStorage 'drift-models-v1'
- * with streaming progress calculation and exponential backoff retry.
- * 
+ *
+ * Manages model caching under versioned CacheStorage 'drift-models-v2'
+ * keyed by modelId + fileName, cleans up stale 'drift-models-*' caches,
+ * requests persistent storage, and provides streaming progress + retry.
+ *
  * License: Apache-2.0
  */
+
+import type { DepthCacheStatus } from '@/types';
 
 export interface DownloadProgress {
   loaded: number;
@@ -13,10 +16,16 @@ export interface DownloadProgress {
   percent: number;
 }
 
+export const MODEL_CACHE_VERSION = 'v2';
+export const MODEL_CACHE_PREFIX = 'drift-models-';
+export const DEFAULT_MODEL_CACHE_NAME = `${MODEL_CACHE_PREFIX}${MODEL_CACHE_VERSION}`;
+
 export class ModelCacheManager {
   private readonly cacheName: string;
+  private staleCleaned: boolean = false;
+  private persistenceRequested: boolean = false;
 
-  constructor(cacheName: string = 'drift-models-v1') {
+  constructor(cacheName: string = DEFAULT_MODEL_CACHE_NAME) {
     this.cacheName = cacheName;
   }
 
@@ -28,10 +37,57 @@ export class ModelCacheManager {
   }
 
   /**
+   * Build a versioned cache key URL scoped by modelId and fileName.
+   */
+  public buildCacheKey(modelId: string, url: string): string {
+    const fileName = url.split('/').pop()?.split('?')[0] || 'model.onnx';
+    return `https://drift.cache/${this.cacheName}-${encodeURIComponent(modelId)}-${encodeURIComponent(fileName)}`;
+  }
+
+  /**
+   * Delete any stale Drift model caches from previous versions (e.g. drift-models-v1).
+   */
+  public async cleanupStaleCaches(): Promise<void> {
+    if (this.staleCleaned || !this.isCacheAvailable() || typeof caches.keys !== 'function') {
+      return;
+    }
+    this.staleCleaned = true;
+    try {
+      const keys = await caches.keys();
+      await Promise.all(
+        keys
+          .filter((key) => key.startsWith(MODEL_CACHE_PREFIX) && key !== this.cacheName)
+          .map((staleKey) => caches.delete(staleKey))
+      );
+    } catch (err) {
+      console.warn('[ModelCacheManager] Failed to clean up stale caches:', err);
+    }
+  }
+
+  /**
+   * Best-effort request for persistent storage so the browser does not evict cached weights.
+   */
+  public async requestStoragePersistence(): Promise<boolean> {
+    if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
+      return false;
+    }
+    try {
+      const alreadyPersisted = navigator.storage.persisted
+        ? await navigator.storage.persisted()
+        : false;
+      if (alreadyPersisted) return true;
+      return await navigator.storage.persist();
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Open the Drift models cache storage.
    */
   private async getCache(): Promise<Cache | null> {
     if (!this.isCacheAvailable()) return null;
+    await this.cleanupStaleCaches();
     try {
       return await caches.open(this.cacheName);
     } catch (err) {
@@ -41,13 +97,86 @@ export class ModelCacheManager {
   }
 
   /**
+   * Clear all Drift model caches (current and legacy).
+   */
+  public async clearCachedModels(): Promise<void> {
+    if (!this.isCacheAvailable()) return;
+    try {
+      if (typeof caches.keys === 'function') {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((key) => key.startsWith(MODEL_CACHE_PREFIX))
+            .map((key) => caches.delete(key))
+        );
+      } else {
+        await caches.delete(this.cacheName);
+      }
+      this.staleCleaned = false;
+    } catch (err) {
+      console.warn('[ModelCacheManager] Failed to clear cached models:', err);
+      throw err;
+    }
+  }
+
+  /**
+   * Inspect CacheStorage & StorageManager persistence status.
+   */
+  public async getCacheStatus(): Promise<DepthCacheStatus> {
+    const supported = this.isCacheAvailable();
+    let persisted = false;
+    let usageBytes: number | undefined;
+    const cachedKeys: string[] = [];
+
+    if (typeof navigator !== 'undefined' && navigator.storage) {
+      try {
+        if (navigator.storage.persisted) {
+          persisted = await navigator.storage.persisted();
+        }
+        if (navigator.storage.estimate) {
+          const est = await navigator.storage.estimate();
+          if (typeof est.usage === 'number') {
+            usageBytes = est.usage;
+          }
+        }
+      } catch {
+        // Ignore storage inspection errors
+      }
+    }
+
+    if (supported) {
+      try {
+        const cache = await this.getCache();
+        if (cache) {
+          const requests = await cache.keys();
+          for (const req of requests) {
+            const label = req.url.replace(`https://drift.cache/${this.cacheName}-`, '');
+            cachedKeys.push(decodeURIComponent(label));
+          }
+        }
+      } catch {
+        // Ignore cache key listing errors
+      }
+    }
+
+    return {
+      supported,
+      persisted,
+      cachedCount: cachedKeys.length,
+      cachedKeys,
+      usageBytes,
+    };
+  }
+
+  /**
    * Check if a model URL is already cached.
    */
-  public async isCached(url: string): Promise<boolean> {
+  public async isCached(url: string, modelId: string = 'default'): Promise<boolean> {
     const cache = await this.getCache();
     if (!cache) return false;
     try {
-      const match = await cache.match(url);
+      const versionedKey = this.buildCacheKey(modelId, url);
+      const match = (await cache.match(versionedKey)) || (await cache.match(url));
       return !!match;
     } catch {
       return false;
@@ -60,27 +189,20 @@ export class ModelCacheManager {
   public async getOrFetch(
     primaryUrl: string,
     fallbackUrls: string[] = [],
-    onProgress?: (progress: DownloadProgress) => void
+    onProgress?: (progress: DownloadProgress) => void,
+    modelId: string = 'default'
   ): Promise<ArrayBuffer> {
     const cache = await this.getCache();
+    const urlsToTry = [primaryUrl, ...fallbackUrls];
 
-    // 1. Check cache for primary URL
+    // 1. Check cache for primary and fallback URLs using versioned keys
     if (cache) {
       try {
-        const cachedResponse = await cache.match(primaryUrl);
-        if (cachedResponse) {
-          const buffer = await cachedResponse.arrayBuffer();
-          if (onProgress) {
-            onProgress({ loaded: buffer.byteLength, total: buffer.byteLength, percent: 100 });
-          }
-          return buffer;
-        }
-
-        // Check fallback URLs in cache
-        for (const fbUrl of fallbackUrls) {
-          const fbResponse = await cache.match(fbUrl);
-          if (fbResponse) {
-            const buffer = await fbResponse.arrayBuffer();
+        for (const url of urlsToTry) {
+          const versionedKey = this.buildCacheKey(modelId, url);
+          const cachedResponse = (await cache.match(versionedKey)) || (await cache.match(url));
+          if (cachedResponse) {
+            const buffer = await cachedResponse.arrayBuffer();
             if (onProgress) {
               onProgress({ loaded: buffer.byteLength, total: buffer.byteLength, percent: 100 });
             }
@@ -93,23 +215,27 @@ export class ModelCacheManager {
     }
 
     // 2. Fetch with retries
-    const urlsToTry = [primaryUrl, ...fallbackUrls];
     let lastError: Error | null = null;
 
     for (const url of urlsToTry) {
       try {
         const buffer = await this.fetchWithRetry(url, onProgress, 1);
-        
-        // Cache the downloaded buffer
+
+        // Cache the downloaded buffer under versioned key
         if (cache) {
+          if (!this.persistenceRequested) {
+            this.persistenceRequested = true;
+            void this.requestStoragePersistence();
+          }
           try {
+            const versionedKey = this.buildCacheKey(modelId, url);
             const responseToCache = new Response(buffer.slice(0), {
               headers: {
                 'Content-Type': 'application/octet-stream',
                 'Content-Length': buffer.byteLength.toString(),
               },
             });
-            await cache.put(url, responseToCache);
+            await cache.put(versionedKey, responseToCache);
           } catch (putErr) {
             console.warn('[ModelCacheManager] Failed to write downloaded model to cache:', putErr);
           }
@@ -122,7 +248,7 @@ export class ModelCacheManager {
       }
     }
 
-    throw lastError || new Error(`Failed to download model from all configured URLs.`);
+    throw lastError || new Error('Failed to download model from all configured URLs.');
   }
 
   /**
@@ -130,18 +256,20 @@ export class ModelCacheManager {
    */
   public async getModelWithExternalData(
     modelUrl: string,
-    onProgress?: (progress: DownloadProgress) => void
+    onProgress?: (progress: DownloadProgress) => void,
+    modelId: string = 'default',
+    expectExternalData: boolean = true
   ): Promise<{ modelBuffer: ArrayBuffer; externalData?: { path: string; data: Uint8Array } }> {
     // 1. Fetch primary .onnx graph definition
-    const modelBuffer = await this.getOrFetch(modelUrl);
+    const modelBuffer = await this.getOrFetch(modelUrl, [], expectExternalData ? undefined : onProgress, modelId);
 
-    // 2. Check and fetch associated .onnx_data file if present
-    if (modelUrl.endsWith('.onnx')) {
+    // 2. Check and fetch associated .onnx_data file if expected
+    if (expectExternalData && modelUrl.endsWith('.onnx')) {
       const dataUrl = modelUrl.replace(/\.onnx$/, '.onnx_data');
       const dataFileName = dataUrl.split('/').pop() || 'model.onnx_data';
 
       try {
-        const dataBuffer = await this.getOrFetch(dataUrl, [], onProgress);
+        const dataBuffer = await this.getOrFetch(dataUrl, [], onProgress, modelId);
         return {
           modelBuffer,
           externalData: {

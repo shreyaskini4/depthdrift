@@ -26,6 +26,7 @@ export class OverlayRendererImpl implements OverlayRenderer {
   private width = 0;
   private height = 0;
   private dpr = 1;
+  private focusIndicator: { x: number; y: number; startMs: number } | null = null;
 
   constructor(canvas?: HTMLCanvasElement) {
     if (canvas) {
@@ -151,6 +152,11 @@ export class OverlayRendererImpl implements OverlayRenderer {
       renderDriftBar(ctx, renderState.driftBar, renderState.colorMode);
     }
 
+    // 9b. Render brief click-to-focus reticle indicator (~600ms fade)
+    if (this.focusIndicator) {
+      this.renderFocusIndicator(ctx, renderState);
+    }
+
     // 10. Permanent Debug Crosshair at Canvas Centre (active when ?debug or debug setting is enabled)
     const isDebug =
       !!renderState.debug ||
@@ -226,6 +232,67 @@ export class OverlayRendererImpl implements OverlayRenderer {
    */
   public getDrawPoints(): UserDrawingPoint[] {
     return this.drawManager.getPoints();
+  }
+
+  /**
+   * Show a brief 1px focus reticle at the given client/screen coordinates.
+   */
+  public showFocusIndicator(clientX: number, clientY: number): void {
+    let x = clientX;
+    let y = clientY;
+    if (typeof this.canvas.getBoundingClientRect === 'function') {
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        x = clientX - rect.left;
+        y = clientY - rect.top;
+      }
+    }
+    this.focusIndicator = {
+      x,
+      y,
+      startMs: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    };
+  }
+
+  private renderFocusIndicator(ctx: CanvasRenderingContext2D, renderState: EngineRenderState): void {
+    if (!this.focusIndicator) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const duration = 600;
+    const elapsed = now - this.focusIndicator.startMs;
+    if (elapsed >= duration) {
+      this.focusIndicator = null;
+      return;
+    }
+
+    const t = Math.max(0, Math.min(1, elapsed / duration));
+    const alpha = (1 - t) * (1 - t);
+    const { x, y } = this.focusIndicator;
+    const isOnWhite = renderState.colorMode === 'ON_WHITE';
+    const inkBase = isOnWhite ? '20, 20, 22' : '236, 232, 225';
+    const radius = 14 - t * 4;
+    const tickInner = 4;
+    const tickOuter = 9;
+
+    ctx.save();
+    ctx.lineWidth = 1.0;
+    ctx.strokeStyle = `rgba(${inkBase}, ${(0.88 * alpha).toFixed(3)})`;
+
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(x - tickOuter, y);
+    ctx.lineTo(x - tickInner, y);
+    ctx.moveTo(x + tickInner, y);
+    ctx.lineTo(x + tickOuter, y);
+    ctx.moveTo(x, y - tickOuter);
+    ctx.lineTo(x, y - tickInner);
+    ctx.moveTo(x, y + tickInner);
+    ctx.lineTo(x, y + tickOuter);
+    ctx.stroke();
+
+    ctx.restore();
   }
 
   /**

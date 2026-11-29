@@ -12,8 +12,10 @@
     "test": "npx tsx tests/qa_verification.test.ts && npx tsx tests/qa_task5_verification.test.ts && npx tsx tests/qa_hit_testing.test.ts && npx tsx tests/qa_task4_camera_telemetry.test.ts"
   },
   "dependencies": {
+    "mp4-muxer": "^5.2.2",
     "onnxruntime-web": "1.20.1",
-    "three": "^0.169.0"
+    "three": "^0.169.0",
+    "webm-muxer": "^5.1.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.1",

@@ -38,6 +38,17 @@ uniform float uIntensity;
 uniform vec2 uDriftAxis;
 uniform float uDriftOrigin;
 uniform float uDriftFeather;
+uniform float uDepthGamma;
+uniform float uDepthContrast;
+uniform vec2 uDepthClip;
+uniform float uDepthInvert;
+uniform float uFocus;
+uniform float uFocusRange;
+uniform float uDofAmount;
+uniform float uAudioBass;
+uniform float uAudioMid;
+uniform float uAudioTreble;
+uniform float uBeat;
 
 // Custom Attributes
 attribute vec3 sourceColor;
@@ -140,6 +151,10 @@ float lifeFade(float ph, float fadeIn, float fadeOutStart) {
   return smoothstep(0.0, fadeIn, ph) * (1.0 - smoothstep(fadeOutStart, 1.0, ph));
 }
 
+float getNoiseStrength() {
+  return uNoiseStrength * (1.0 + uAudioMid * 0.85);
+}
+
 // DRIFT: one-way drift across dissolve front with cycle fading.
 vec3 computeDrift(vec3 p, float seed, float sal, float t) {
   gFade = 1.0;
@@ -161,7 +176,7 @@ vec3 computeDrift(vec3 p, float seed, float sal, float t) {
   if (w <= 0.0) return idle;
 
   float u = clamp((ph - 0.08) / 0.92, 0.0, 1.0);   // 0 = home, 1 = gone
-  float reach = (0.4 + uNoiseStrength * 0.9) * (0.6 + 0.8 * seed) * (1.0 - 0.3 * sal);
+  float reach = (0.4 + getNoiseStrength() * 0.9) * (0.6 + 0.8 * seed) * (1.0 - 0.3 * sal);
   vec3 turb = curlNoise(vec3(p.xy * uNoiseFrequency + uDriftAxis * u,
                              t * 0.2 + gSeed2 * 4.0));
   // away: along the wind axis and INTO the screen (never toward the camera)
@@ -209,7 +224,7 @@ vec3 computeGather(vec3 p, float seed, float sal, float t) {
 
 // Mode 3: DEPTH - stratified topographic relief extrusion
 vec3 computeDepthMode(vec3 p, float dep, float seed, float sal, float t) {
-  float slice = sin(dep * 35.0 - t * 2.5) * 0.04 * uNoiseStrength;
+  float slice = sin(dep * 35.0 - t * 2.5) * 0.04 * getNoiseStrength();
   float steppedZ = floor(dep * 16.0) / 16.0 * 0.25;
   return vec3(0.0, 0.0, (steppedZ + slice));
 }
@@ -246,7 +261,7 @@ vec3 computeSwarm(vec3 p, float seed, float sal, float t) {
 vec3 computeMelt(vec3 p, float seed, float sal, float t) {
   gFade = 1.0;
   if (gSeed2 > 0.6) return vec3(0.0);
-  float ph = fract(t * (0.07 + uNoiseStrength * 0.05) + seed);
+  float ph = fract(t * (0.07 + getNoiseStrength() * 0.05) + seed);
   float len = (0.55 + (1.0 - sal) * 0.9) * (0.6 + 0.8 * gSeed2);
   float x = sin(ph * 7.0 + seed * 6.2831) * 0.03 * ph * (1.0 - sal);
   gFade = lifeFade(ph, 0.06, 0.45);
@@ -265,12 +280,19 @@ vec3 getModeDisplacement(int mode, vec3 p, float dep, float seed, float sal, flo
   return vec3(0.0);
 }
 
+float tuneDepth(float d) {
+  d = mix(d, 1.0 - d, uDepthInvert);
+  d = clamp((d - uDepthClip.x) / max(uDepthClip.y - uDepthClip.x, 1e-3), 0.0, 1.0);
+  d = pow(d, uDepthGamma);
+  return clamp((d - 0.5) * uDepthContrast + 0.5, 0.0, 1.0);
+}
+
 void main() {
   // Interpolate between current and target image during morphing
   vec3 basePos = mix(position, targetPosition, uMorphProgress);
   vec3 baseColor = mix(sourceColor, targetColor, uMorphProgress);
   float sal = mix(salience, targetSalience, uMorphProgress);
-  float dep = mix(sourceDepth, targetDepth, uMorphProgress);
+  float dep = tuneDepth(mix(sourceDepth, targetDepth, uMorphProgress));
   float seed = randomSeed.x;
   gSeed2 = randomSeed.y;
 
@@ -333,11 +355,13 @@ void main() {
   float viewDepth = max(0.15, -mvPosition.z);
   gl_PointSize = clamp(pSize * (2.0 / viewDepth),
                        0.7 * uPixelRatio, 48.0 * uPixelRatio);
+  gl_PointSize *= 1.0 + uAudioTreble * (0.35 + 0.65 * seed);
 
   // Color Mode processing
+  float effectiveIntensity = uIntensity * (1.0 + uAudioBass * 0.45 + uBeat * 0.25);
   if (uColorMode == 0) {
     // TRUE: Crisp stipple print look without artificial luminance floor
-    vec3 c = clamp((baseColor - 0.04) * 1.12, 0.0, 1.0) * uIntensity;
+    vec3 c = clamp((baseColor - 0.04) * 1.12, 0.0, 1.0) * effectiveIntensity;
     vColor = c;
     vAlpha = 0.9;
   } else if (uColorMode == 1) {
@@ -346,7 +370,7 @@ void main() {
     float invLuma = dot(inverted, vec3(0.299, 0.587, 0.114));
     vec3 saturatedInv = mix(vec3(invLuma), inverted, 1.12);
     vColor = max(vec3(0.16, 0.16, 0.20), clamp(saturatedInv, 0.0, 1.0));
-    vColor *= uIntensity;
+    vColor *= effectiveIntensity;
     vAlpha = 0.45;
   } else {
     // ON_WHITE: High-contrast ink on white background
@@ -355,10 +379,15 @@ void main() {
     vec3 ink = mix(vec3(0.03, 0.04, 0.06), vec3(0.38, 0.40, 0.45), luma);
     vColor = ink;
     vAlpha = mix(0.90, 0.50, luma);
-    vAlpha = clamp(vAlpha * uIntensity, 0.0, 1.0);
+    vAlpha = clamp(vAlpha * effectiveIntensity, 0.0, 1.0);
   }
 
   vAlpha *= modeFade * nearFade;
+
+  // Depth of field blur and alpha attenuation
+  float blur = uDofAmount * smoothstep(uFocusRange, uFocusRange + 0.35, abs(dep - uFocus));
+  gl_PointSize *= 1.0 + blur * 4.0;
+  vAlpha *= 1.0 / (1.0 + blur * blur * 6.0);
 
   // Debug mode override: flat bright neon cyan, fixed size 4.0 * uPixelRatio, alpha 1.0
   if (uDebug == 1) {

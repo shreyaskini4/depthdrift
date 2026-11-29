@@ -12,7 +12,7 @@
  * License: Apache-2.0
  */
 
-import type { DepthResult } from '@/types';
+import type { DepthResult, DepthTuningSettings } from '@/types';
 import * as ort from 'onnxruntime-web';
 
 export interface PostprocessOptions {
@@ -256,5 +256,148 @@ export function postprocessDepthTensor(
     width: targetW,
     height: targetH,
     data: resampledData,
+  };
+}
+
+/**
+ * Mirrors the GLSL `tuneDepth` shader function for CPU-side depth evaluation
+ * (tracker Z alignment and debug depth map preview).
+ */
+export function tuneDepth(d: number, settings: DepthTuningSettings): number {
+  let v = settings.invert ? 1.0 - d : d;
+  const range = Math.max(settings.farClip - settings.nearClip, 1e-3);
+  v = Math.max(0.0, Math.min(1.0, (v - settings.nearClip) / range));
+  v = Math.pow(v, settings.gamma);
+  return Math.max(0.0, Math.min(1.0, (v - 0.5) * settings.contrast + 0.5));
+}
+
+/**
+ * Fast 2D box filter via integral image (2D running sums in Float64).
+ */
+function boxFilter2D(src: Float32Array, width: number, height: number, radius: number): Float32Array {
+  const stride = width + 1;
+  const integral = new Float64Array(stride * (height + 1));
+
+  for (let y = 0; y < height; y++) {
+    let rowSum = 0;
+    const srcRow = y * width;
+    const prevRow = y * stride;
+    const currRow = (y + 1) * stride;
+    for (let x = 0; x < width; x++) {
+      rowSum += src[srcRow + x];
+      integral[currRow + x + 1] = integral[prevRow + x + 1] + rowSum;
+    }
+  }
+
+  const dst = new Float32Array(width * height);
+  for (let y = 0; y < height; y++) {
+    const y0 = Math.max(0, y - radius);
+    const y1 = Math.min(height - 1, y + radius);
+    const topOffset = y0 * stride;
+    const botOffset = (y1 + 1) * stride;
+    const dstRow = y * width;
+    const hSpan = y1 - y0 + 1;
+
+    for (let x = 0; x < width; x++) {
+      const x0 = Math.max(0, x - radius);
+      const x1 = Math.min(width - 1, x + radius);
+      const area = (x1 - x0 + 1) * hSpan;
+      const sum =
+        integral[botOffset + x1 + 1] -
+        integral[topOffset + x1 + 1] -
+        integral[botOffset + x0] +
+        integral[topOffset + x0];
+      dst[dstRow + x] = sum / area;
+    }
+  }
+
+  return dst;
+}
+
+/**
+ * Edge-aware guided filter using image luminance as the guide.
+ * Uses box filters via running sums (integral images) with radius 4 at depth resolution and eps = 1e-3.
+ * `strength = 0` returns the raw depth unmodified.
+ */
+export function refineDepth(depth: DepthResult, imageData: ImageData, strength: number): DepthResult {
+  const s = Math.max(0.0, Math.min(1.0, strength));
+  if (s <= 0) {
+    return depth;
+  }
+
+  const w = depth.width;
+  const h = depth.height;
+  const n = w * h;
+  if (w <= 0 || h <= 0 || n === 0) {
+    return depth;
+  }
+
+  const guide = new Float32Array(n);
+  const rgba = imageData.data;
+  const imgW = imageData.width;
+  const imgH = imageData.height;
+
+  if (imgW === w && imgH === h) {
+    for (let i = 0; i < n; i++) {
+      const idx = i * 4;
+      guide[i] = (0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2]) / 255.0;
+    }
+  } else {
+    for (let y = 0; y < h; y++) {
+      const sy = Math.min(imgH - 1, Math.floor(((y + 0.5) * imgH) / h));
+      const dstRow = y * w;
+      const srcRow = sy * imgW;
+      for (let x = 0; x < w; x++) {
+        const sx = Math.min(imgW - 1, Math.floor(((x + 0.5) * imgW) / w));
+        const idx = (srcRow + sx) * 4;
+        guide[dstRow + x] = (0.299 * rgba[idx] + 0.587 * rgba[idx + 1] + 0.114 * rgba[idx + 2]) / 255.0;
+      }
+    }
+  }
+
+  const p = depth.data;
+  const radius = 4;
+  const eps = 1e-3;
+
+  const meanI = boxFilter2D(guide, w, h, radius);
+  const meanP = boxFilter2D(p, w, h, radius);
+
+  const ii = new Float32Array(n);
+  const ip = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const g = guide[i];
+    ii[i] = g * g;
+    ip[i] = g * p[i];
+  }
+
+  const meanII = boxFilter2D(ii, w, h, radius);
+  const meanIp = boxFilter2D(ip, w, h, radius);
+
+  const a = new Float32Array(n);
+  const b = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const mI = meanI[i];
+    const mP = meanP[i];
+    const varI = meanII[i] - mI * mI;
+    const covIp = meanIp[i] - mI * mP;
+    const ai = covIp / (varI + eps);
+    a[i] = ai;
+    b[i] = mP - ai * mI;
+  }
+
+  const meanA = boxFilter2D(a, w, h, radius);
+  const meanB = boxFilter2D(b, w, h, radius);
+
+  const out = new Float32Array(n);
+  const invS = 1.0 - s;
+  for (let i = 0; i < n; i++) {
+    const q = meanA[i] * guide[i] + meanB[i];
+    const blended = p[i] * invS + q * s;
+    out[i] = Math.max(0.0, Math.min(1.0, blended));
+  }
+
+  return {
+    ...depth,
+    data: out,
   };
 }

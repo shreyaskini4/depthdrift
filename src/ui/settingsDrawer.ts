@@ -4,8 +4,16 @@
  * debug telemetry control, and Depth Anything V2 ONNX architecture details.
  */
 
-import type { ColorMode, OverlayName, ParticleSettings, QualityLevel } from '@/types';
+import type { ColorMode, DepthCacheStatus, DepthModelId, OverlayName, ParticleSettings, QualityLevel } from '@/types';
 import { ICONS } from './icons';
+import { bindDepthSection, renderDepthSection, syncDepthSection } from './sections/depthSection';
+import {
+  bindFocusGlowSection,
+  renderFocusGlowSection,
+  syncFocusGlowSection,
+} from './sections/focusGlowSection';
+import { ModelSection } from './sections/modelSection';
+import { bindTiltSection, renderTiltSection, syncTiltSection } from './sections/tiltSection';
 
 export interface SettingsDrawerOptions {
   onSettingsChange: (settings: Partial<ParticleSettings>) => void;
@@ -14,6 +22,10 @@ export interface SettingsDrawerOptions {
   onToggleDepthView?: () => void;
   onZoomReset?: () => void;
   onOpenCredits?: () => void;
+  onClearCachedModels?: () => Promise<void>;
+  onGetCacheStatus?: () => Promise<DepthCacheStatus>;
+  onClickToFocusChange?: (active: boolean) => void;
+  onShowToast?: (msg: string) => void;
 }
 
 const QUALITY_NOTES: Record<QualityLevel, string> = {
@@ -43,15 +55,29 @@ export class SettingsDrawer {
   private options: SettingsDrawerOptions;
   private settings: ParticleSettings;
   private isOpen: boolean = false;
+  private clickToFocus: boolean = false;
   private depthMode: 'MODEL' | 'HEURISTIC' = 'MODEL';
   private pipelineProvider: string = 'WEBGPU';
   private driftFeather: number = 0.35;
   private previousFocus: HTMLElement | null = null;
   private handleKeyDown: (e: KeyboardEvent) => void;
+  private modelSection: ModelSection;
 
   constructor(parent: HTMLElement, initialSettings: ParticleSettings, options: SettingsDrawerOptions) {
     this.options = options;
     this.settings = JSON.parse(JSON.stringify(initialSettings));
+
+    this.modelSection = new ModelSection({
+      initialModelId: this.settings.modelId ?? 'v2-small',
+      onModelChange: (modelId: DepthModelId) => {
+        this.settings.modelId = modelId;
+        this.updateAboutModelName(modelId);
+        this.options.onSettingsChange({ modelId });
+      },
+      onClearCache: () =>
+        this.options.onClearCachedModels ? this.options.onClearCachedModels() : Promise.resolve(),
+      onGetCacheStatus: this.options.onGetCacheStatus,
+    });
 
     if (typeof navigator !== 'undefined' && 'gpu' in navigator) {
       this.pipelineProvider = 'WEBGPU';
@@ -123,6 +149,7 @@ export class SettingsDrawer {
   public open(): void {
     this.previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.syncFeatherFromDock();
+    void this.modelSection.refreshStatus();
     this.isOpen = true;
     this.backdrop.classList.add('active');
     this.container.classList.add('open');
@@ -199,6 +226,14 @@ export class SettingsDrawer {
     if (provEl) provEl.textContent = this.formatProviderLabel();
   }
 
+  private updateAboutModelName(modelId: DepthModelId): void {
+    const aboutName = this.container.querySelector('.about-model-name');
+    if (aboutName) {
+      aboutName.textContent =
+        modelId === 'v3-small' ? 'Depth Anything V3 Small' : 'Depth Anything V2 Small';
+    }
+  }
+
   private syncDOM(): void {
     const s = this.settings;
     const ov = s.overlays;
@@ -211,7 +246,7 @@ export class SettingsDrawer {
     });
 
     // Quality
-    this.container.querySelectorAll<HTMLButtonElement>('.quality-seg-btn').forEach((btn) => {
+    this.container.querySelectorAll<HTMLButtonElement>('.quality-seg-btn[data-quality]').forEach((btn) => {
       const active = btn.dataset.quality === s.quality;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-checked', active ? 'true' : 'false');
@@ -220,6 +255,11 @@ export class SettingsDrawer {
     if (qualityNote) {
       qualityNote.textContent = QUALITY_NOTES[s.quality] || QUALITY_NOTES.HIGH;
     }
+
+    // Model section & About label
+    const modelId: DepthModelId = s.modelId ?? 'v2-small';
+    this.modelSection.syncModelId(modelId);
+    this.updateAboutModelName(modelId);
 
     // Sliders
     this.setSlider('#slider-intensity', '#val-intensity', s.intensity, `${s.intensity.toFixed(2)}x`);
@@ -244,6 +284,9 @@ export class SettingsDrawer {
     );
     this.setSlider('#slider-scan-speed', '#val-scan-speed', ov.scanSpeed, `${ov.scanSpeed.toFixed(2)}x`);
     this.setSlider('#slider-trail-fade', '#val-trail-fade', ov.trailFade, ov.trailFade.toFixed(2));
+    syncDepthSection(this.container, s.depth);
+    syncFocusGlowSection(this.container, s.dof, s.bloom, this.clickToFocus);
+    syncTiltSection(this.container, !!s.tiltToLook);
 
     // Checkboxes
     const fpsCheck = this.container.querySelector<HTMLInputElement>('#toggle-adaptive-fps');
@@ -445,6 +488,10 @@ export class SettingsDrawer {
           </div>
         </div>
 
+        ${renderDepthSection(s.depth)}
+
+        ${renderFocusGlowSection(s.dof, s.bloom, this.clickToFocus)}
+
         <!-- Section: Quality -->
         <div class="settings-section">
           <h3 class="section-title">Quality</h3>
@@ -515,6 +562,9 @@ export class SettingsDrawer {
             </label>
           </div>
         </div>
+
+        <!-- Section: Depth Model & Cache -->
+        ${this.modelSection.getMarkup(s.modelId ?? 'v2-small')}
 
         <!-- Section: View -->
         <div class="settings-section">
@@ -686,13 +736,15 @@ export class SettingsDrawer {
           </div>
         </div>
 
+        ${renderTiltSection(!!s.tiltToLook)}
+
         <!-- Section: About -->
         <div class="settings-section">
           <h3 class="section-title">About</h3>
 
           <div class="about-card">
             <div class="about-card-header">
-              <span class="about-model-name">Depth Anything V2 Small</span>
+              <span class="about-model-name">${(s.modelId ?? 'v2-small') === 'v3-small' ? 'Depth Anything V3 Small' : 'Depth Anything V2 Small'}</span>
               <div class="depth-hud-pill depth-hud-${this.depthMode.toLowerCase()}">
                 <span class="depth-hud-dot" aria-hidden="true"></span>
                 <span class="depth-hud-mode">${this.formatModeLabel()}</span>
@@ -713,9 +765,11 @@ export class SettingsDrawer {
             <span class="about-licenses-title">Open-source licenses</span>
             <ul class="license-list">
               <li><strong>Drift Engine:</strong> MIT License</li>
-              <li><strong>Depth Anything V2:</strong> Apache License 2.0</li>
+              <li><strong>Depth Anything V2 Small:</strong> Apache License 2.0</li>
+              <li><strong>Depth Anything V3 Small:</strong> Apache License 2.0</li>
               <li><strong>ONNX Runtime Web:</strong> MIT License</li>
               <li><strong>Three.js:</strong> MIT License</li>
+              <li><strong>Manrope &amp; Noto Serif TC:</strong> SIL OFL 1.1</li>
             </ul>
           </div>
 
@@ -763,7 +817,7 @@ export class SettingsDrawer {
     });
 
     // Quality Preset Segmented Buttons
-    const qualityBtns = this.container.querySelectorAll<HTMLButtonElement>('.quality-seg-btn');
+    const qualityBtns = this.container.querySelectorAll<HTMLButtonElement>('.quality-seg-btn[data-quality]');
     const qualityNote = this.container.querySelector('#quality-cost-note');
     qualityBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -820,6 +874,31 @@ export class SettingsDrawer {
       this.settings.depthScale = scale;
       this.options.onSettingsChange({ depthScale: scale });
     });
+
+    bindDepthSection(
+      this.container,
+      () => this.settings.depth,
+      (partial) => {
+        this.settings.depth = { ...this.settings.depth, ...partial };
+        this.options.onSettingsChange({ depth: this.settings.depth });
+      }
+    );
+
+    bindFocusGlowSection(
+      this.container,
+      (partial) => {
+        this.settings.dof = { ...this.settings.dof, ...partial };
+        this.options.onSettingsChange({ dof: this.settings.dof });
+      },
+      (partial) => {
+        this.settings.bloom = { ...this.settings.bloom, ...partial };
+        this.options.onSettingsChange({ bloom: this.settings.bloom });
+      },
+      (active) => {
+        this.clickToFocus = active;
+        this.options.onClickToFocusChange?.(active);
+      }
+    );
 
     // Softness (Drift Feather) Slider
     const featherSlider = this.container.querySelector<HTMLInputElement>('#slider-drift-feather');
@@ -1013,5 +1092,15 @@ export class SettingsDrawer {
       this.setSlider('#slider-drift-feather', '#val-drift-feather', 0.35, '35%');
       this.options.onResetDefaults();
     });
+
+    this.modelSection.bind(this.container);
+    bindTiltSection(
+      this.container,
+      (tiltToLook) => {
+        this.settings.tiltToLook = tiltToLook;
+        this.options.onSettingsChange({ tiltToLook });
+      },
+      this.options.onShowToast
+    );
   }
 }
