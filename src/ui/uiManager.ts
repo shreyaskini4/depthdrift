@@ -147,6 +147,14 @@ export class UIManager {
           this.showError('Could not generate demo artwork canvas.');
         }
       },
+      onWebcamRequested: () => {
+        this.titleScreen.hide();
+        this.openWebcamSource();
+      },
+      onVideoFileRequested: () => {
+        this.titleScreen.hide();
+        this.openVideoFileSource();
+      },
       onClose: () => {
         this.titleScreen.hide();
       },

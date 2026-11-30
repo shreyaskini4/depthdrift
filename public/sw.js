@@ -5,7 +5,7 @@
  * (the depth worker manages those directly via the Cache API).
  */
 
-const SHELL_CACHE = 'drift-shell-v1';
+const SHELL_CACHE = 'drift-shell-v2';
 const RUNTIME_CACHE = 'drift-runtime-v1';
 const WASM_CACHE = 'drift-wasm-v1';
 

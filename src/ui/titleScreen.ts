@@ -8,6 +8,8 @@ import { ICONS } from './icons';
 export interface TitleScreenOptions {
   onFilesSelected: (files: File[]) => void;
   onDemoArtRequested: () => void;
+  onWebcamRequested?: () => void;
+  onVideoFileRequested?: () => void;
   onClose?: () => void;
   onError?: (message: string) => void;
 }
@@ -303,6 +305,16 @@ export class TitleScreen {
             ${ICONS.sparkles}
             <span>Load demo artwork</span>
           </button>
+
+          <button class="btn btn-secondary" id="btn-start-webcam">
+            ${ICONS.camera}
+            <span>Webcam</span>
+          </button>
+
+          <button class="btn btn-secondary" id="btn-open-video">
+            ${ICONS.film}
+            <span>Video file</span>
+          </button>
         </div>
 
         <div class="title-footer-hint">
@@ -332,6 +344,16 @@ export class TitleScreen {
     const demoBtn = this.container.querySelector('#btn-try-demo');
     demoBtn?.addEventListener('click', () => {
       this.options.onDemoArtRequested();
+    });
+
+    const webcamBtn = this.container.querySelector('#btn-start-webcam');
+    webcamBtn?.addEventListener('click', () => {
+      this.options.onWebcamRequested?.();
+    });
+
+    const videoBtn = this.container.querySelector('#btn-open-video');
+    videoBtn?.addEventListener('click', () => {
+      this.options.onVideoFileRequested?.();
     });
 
     const closeBtn = this.container.querySelector('.title-close-btn');
