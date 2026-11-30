@@ -8,6 +8,7 @@ export * from './depthDebugModal';
 export * from './floatingControls';
 export * from './gestures';
 export * from './icons';
+export * from './liveSourcePanel';
 export * from './loadingOverlay';
 export * from './looks';
 export * from './looksPanel';

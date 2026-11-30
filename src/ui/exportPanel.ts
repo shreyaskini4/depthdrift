@@ -26,12 +26,14 @@ import {
 } from '@/export';
 import type { ColorMode, ParticleEngine } from '@/types';
 import { ICONS } from './icons';
+import type { LiveSourceKind } from './liveSourcePanel';
 
 export interface ExportPanelOptions {
   getEngine: () => ParticleEngine;
   getOverlayCanvas: () => HTMLCanvasElement;
   getColorMode: () => ColorMode;
   getAudioState?: () => AudioEngineState;
+  getLiveSourceKind?: () => LiveSourceKind | null;
   onToggleRecordVideo: () => void;
   onShowToast: (message: string) => void;
   onToggleChange?: (isOpen: boolean) => void;
@@ -181,7 +183,7 @@ export class ExportPanel {
   }
 
   private async startVideoExport(): Promise<void> {
-    if (this.isExporting || this.isBusyStill) return;
+    if (this.isExporting || this.isBusyStill || this.options.getLiveSourceKind?.()) return;
 
     const engine = this.options.getEngine();
     const state = engine.getRenderState();
@@ -319,6 +321,15 @@ export class ExportPanel {
     const webCodecsOk = isWebCodecsSupported();
     const audioState = this.options.getAudioState?.();
     const isAudioFileActive = audioState?.source === 'file';
+    const liveKind = this.options.getLiveSourceKind?.() ?? null;
+    const isLiveMode = liveKind !== null;
+    const liveOfflineMsg =
+      liveKind === 'webcam'
+        ? 'Offline export is unavailable for live webcam. Use Record (R) or Freeze frame instead.'
+        : liveKind === 'video'
+          ? 'Offline export is unavailable for live video. Use Record (R) or Freeze frame instead.'
+          : '';
+    const controlsDisabled = this.isExporting || isLiveMode;
     const pointCount = engine.getSettings().particleCount;
     const plyMb = estimatePlySizeMB(pointCount).toFixed(1);
     const hasDepth = Boolean(engine.getTunedDepth?.());
@@ -355,7 +366,7 @@ export class ExportPanel {
               data-format="${f.id}"
               role="radio"
               aria-checked="${this.format === f.id}"
-              ${this.isExporting ? 'disabled' : ''}
+              ${controlsDisabled ? 'disabled' : ''}
             >${f.label}</button>
           `
           ).join('')}
@@ -365,7 +376,7 @@ export class ExportPanel {
         <div class="export-pill-group" role="radiogroup" aria-label="Export resolution">
           ${RESOLUTIONS.map((r) => {
             const exceeds = RESOLUTION_LONG_EDGE[r.id] > safeLimit;
-            const disabled = this.isExporting || exceeds || this.format === 'gif';
+            const disabled = controlsDisabled || exceeds || this.format === 'gif';
             return `
               <button
                 type="button"
@@ -397,7 +408,7 @@ export class ExportPanel {
               data-aspect="${a.id}"
               role="radio"
               aria-checked="${this.aspect === a.id}"
-              ${this.isExporting ? 'disabled' : ''}
+              ${controlsDisabled ? 'disabled' : ''}
             >${a.label}</button>
           `
           ).join('')}
@@ -415,7 +426,7 @@ export class ExportPanel {
                   data-fps="${fpsVal}"
                   role="radio"
                   aria-checked="${this.fps === fpsVal}"
-                  ${this.isExporting || this.format === 'gif' ? 'disabled' : ''}
+                  ${controlsDisabled || this.format === 'gif' ? 'disabled' : ''}
                 >${fpsVal}</button>
               `
               ).join('')}
@@ -435,7 +446,7 @@ export class ExportPanel {
               step="1"
               value="${dims.effectiveDuration}"
               aria-label="Export duration in seconds"
-              ${this.isExporting ? 'disabled' : ''}
+              ${controlsDisabled ? 'disabled' : ''}
             />
           </div>
         </div>
@@ -447,14 +458,21 @@ export class ExportPanel {
         }
 
         ${
-          isAudioFileActive
+          isLiveMode
             ? `
+          <div class="export-audio-note">
+            <span>${liveOfflineMsg}</span>
+            <button type="button" class="export-inline-link export-record-audio-btn">Record live (R)</button>
+          </div>
+        `
+            : isAudioFileActive
+              ? `
           <div class="export-audio-note">
             <span>Audio file active — offline export is silent.</span>
             <button type="button" class="export-inline-link export-record-audio-btn">Record with audio (R)</button>
           </div>
         `
-            : ''
+              : ''
         }
 
         ${
@@ -478,7 +496,7 @@ export class ExportPanel {
           </div>
         `
             : `
-          <button type="button" class="export-primary-btn" ${this.isBusyStill ? 'disabled' : ''}>
+          <button type="button" class="export-primary-btn" ${this.isBusyStill || isLiveMode ? 'disabled' : ''}>
             ${ICONS.download}
             <span>${exportBtnLabel}</span>
           </button>

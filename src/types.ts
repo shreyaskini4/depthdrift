@@ -2,7 +2,7 @@
  * Shared Type Definitions for Drift - Browser Generative Art Tool
  */
 
-import type { Vector2 } from 'three';
+import type { Texture, Vector2, WebGLRenderer } from 'three';
 
 export interface DepthResult {
   width: number;
@@ -249,6 +249,21 @@ export interface DepthCacheStatus {
   usageBytes?: number;
 }
 
+export interface LiveDepthEstimateOptions {
+  /** Target square input size for live inference (e.g. 256-322, default 308) */
+  inputSize?: number;
+  /** Optional max output dimension if resampling */
+  maxDimension?: number;
+  /** Whether to resample output to original video dimensions (default false for live) */
+  resampleToOriginal?: boolean;
+  /** Enable rolling EMA percentile normalization to prevent depth pumping (default true) */
+  rollingBounds?: boolean;
+  /** EMA alpha for rolling percentile bounds (default 0.15) */
+  rollingAlpha?: number;
+  /** Reset rolling percentile bounds (e.g. when starting a new live source) */
+  resetRollingBounds?: boolean;
+}
+
 export interface DepthWorkerRequest {
   type: 'INIT' | 'ESTIMATE' | 'CLEAR_CACHE' | 'GET_CACHE_STATUS';
   id: string;
@@ -259,6 +274,12 @@ export interface DepthWorkerRequest {
     preferWebGPU?: boolean;
     maxDimension?: number;
     modelId?: DepthModelId;
+    live?: boolean;
+    inputSize?: number;
+    resampleToOriginal?: boolean;
+    rollingBounds?: boolean;
+    rollingAlpha?: number;
+    resetRollingBounds?: boolean;
   };
 }
 
@@ -279,6 +300,10 @@ export interface DepthEstimator {
   estimateDepth(
     source: ImageBitmap | HTMLImageElement | HTMLCanvasElement | ImageData,
     onProgress?: (progress: DepthProgressEvent) => void
+  ): Promise<DepthResult>;
+  estimateLiveFrame?(
+    imageBitmap: ImageBitmap,
+    options?: LiveDepthEstimateOptions
   ): Promise<DepthResult>;
   setModelId(modelId: DepthModelId): void;
   getModelId(): DepthModelId;
@@ -301,6 +326,12 @@ export interface PointCloudData {
   count: number;
 }
 
+export interface LiveSourceInput {
+  color: Texture;
+  depth: Texture;
+  aspect: number;
+}
+
 /**
  * Interface for Particle Engine (/src/engine/)
  */
@@ -311,6 +342,9 @@ export interface ParticleEngine {
     depth: DepthResult,
     options?: { count?: number; targetCount?: number } | number
   ): void;
+  setLiveSource(source: LiveSourceInput): void;
+  clearLiveSource(): void;
+  getRenderer?(): WebGLRenderer;
   setSettings(settings: Partial<ParticleSettings>): void;
   getSettings(): ParticleSettings;
   onChange(listener: (settings: ParticleSettings) => void): () => void;
@@ -394,6 +428,24 @@ export interface ImageItem {
   depthResult?: DepthResult;
   status: 'pending' | 'processing' | 'ready' | 'error';
   errorMessage?: string;
+}
+
+export interface TelemetryData {
+  fps: number;
+  width: number;
+  height: number;
+  particleCount?: number;
+  dpr?: number;
+  provider?: string;
+  yaw?: number;
+  pitch?: number;
+  zoom?: number;
+  panX?: number;
+  panY?: number;
+  alphaNorm?: number;
+  pointerTarget?: string;
+  liveDepthHz?: number | null;
+  liveDepthMode?: string;
 }
 
 /**

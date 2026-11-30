@@ -23,6 +23,7 @@ import { CreditsModal } from './creditsModal';
 import { DepthDebugModal } from './depthDebugModal';
 import { generateAllDemoArt } from './demoArt';
 import { FloatingControls } from './floatingControls';
+import { LiveSourcePanel, type LiveSourceKind } from './liveSourcePanel';
 import { LoadingOverlay } from './loadingOverlay';
 import { ReframeModal, type ReframeResult } from './reframeModal';
 import { SettingsDrawer } from './settingsDrawer';
@@ -63,6 +64,10 @@ export interface UIManagerCallbacks {
   onAudioMappingToggle?: (band: keyof AudioMappings) => void;
   getEngine?: () => ParticleEngine;
   getOverlayCanvas?: () => HTMLCanvasElement;
+  onLiveVideoReady?: (video: HTMLVideoElement, kind: LiveSourceKind, mirrored: boolean) => void;
+  onLiveSourceClosed?: () => void;
+  onLiveMirrorChange?: (mirrored: boolean) => void;
+  onFreezeFrame?: (canvas: HTMLCanvasElement) => void;
 }
 
 export class UIManager {
@@ -75,6 +80,7 @@ export class UIManager {
   private depthDebugModal: DepthDebugModal;
   private reframeModal: ReframeModal;
   private telemetryBadge: TelemetryBadge;
+  private liveSourcePanel: LiveSourcePanel;
 
   private state: AppState;
   private callbacks: UIManagerCallbacks;
@@ -106,6 +112,14 @@ export class UIManager {
       onPrev: () => this.callbacks.onPrevImage(),
       onSelect: (idx) => this.callbacks.onSelectImage(idx),
       onAddImages: () => this.openAddImagesDialog(),
+      onAddWebcam: () => this.openWebcamSource(),
+      onAddVideoFile: () => this.openVideoFileSource(),
+      onAddMenuToggle: (isOpen) => {
+        if (isOpen) {
+          this.revealChrome();
+        }
+        this.resetActivityTimer();
+      },
       onToggleDepthView: () => {
         if (this.callbacks.onToggleDepthView) {
           this.callbacks.onToggleDepthView();
@@ -169,6 +183,7 @@ export class UIManager {
       onAudioMappingToggle: this.callbacks.onAudioMappingToggle,
       getEngine: this.callbacks.getEngine,
       getOverlayCanvas: this.callbacks.getOverlayCanvas,
+      getLiveSourceKind: () => (this.liveSourcePanel?.isActive() ? this.liveSourcePanel.getKind() : null),
       onPopoverToggle: (isOpen) => {
         if (isOpen) {
           this.revealChrome();
@@ -225,6 +240,33 @@ export class UIManager {
     this.telemetryBadge = new TelemetryBadge(uiLayer);
     this.telemetryBadge.setDebug(!!this.state.settings.debug);
 
+    // 8b. Live Source Panel (Webcam & Video file)
+    this.liveSourcePanel = new LiveSourcePanel(uiLayer, {
+      onLiveVideoReady: (video, kind, mirrored) => {
+        this.titleScreen.hide();
+        this.revealChrome();
+        this.floatingControls.syncLiveSourceState();
+        this.callbacks.onLiveVideoReady?.(video, kind, mirrored);
+      },
+      onLiveSourceClosed: () => {
+        this.floatingControls.syncLiveSourceState();
+        this.callbacks.onLiveSourceClosed?.();
+        if (this.state.images.length === 0) {
+          this.titleScreen.show();
+        }
+      },
+      onMirrorChange: (mirrored) => {
+        this.callbacks.onLiveMirrorChange?.(mirrored);
+      },
+      onFreezeFrame: (canvas) => {
+        this.callbacks.onFreezeFrame?.(canvas);
+        this.showToast('Frame captured');
+      },
+      onError: (msg) => {
+        this.showToast(msg, 4500);
+      },
+    });
+
     // 9. Quiet Confirmation Toast
     this.toastEl = document.createElement('div');
     this.toastEl.className = 'ui-toast';
@@ -270,6 +312,7 @@ export class UIManager {
   }
 
   public isAnyOverlayOrModalOpen(): boolean {
+    if (this.topBar.getIsAddMenuOpen?.()) return true;
     if (this.floatingControls.getIsOverlaysPopoverOpen?.()) return true;
     if (this.floatingControls.getIsLooksPopoverOpen?.()) return true;
     if (this.floatingControls.getIsAudioPopoverOpen?.()) return true;
@@ -340,6 +383,29 @@ export class UIManager {
     this.revealChrome();
     this.titleScreen.setHasExistingImages(this.state.images.length > 0);
     this.titleScreen.show();
+  }
+
+  public openWebcamSource(): void {
+    this.revealChrome();
+    this.titleScreen.hide();
+    this.liveSourcePanel.openWebcam();
+  }
+
+  public openVideoFileSource(): void {
+    this.revealChrome();
+    this.liveSourcePanel.openVideoPicker(true);
+  }
+
+  public closeLiveSource(): void {
+    this.liveSourcePanel.close();
+  }
+
+  public isLiveSourceActive(): boolean {
+    return this.liveSourcePanel.isActive();
+  }
+
+  public syncLiveSourceState(): void {
+    this.floatingControls.syncLiveSourceState();
   }
 
   public openSettings(): void {
@@ -462,6 +528,8 @@ export class UIManager {
     panY?: number;
     alphaNorm?: number;
     pointerTarget?: string;
+    liveDepthHz?: number | null;
+    liveDepthMode?: string;
   }): void {
     this.telemetryBadge.update(data);
     if (data.dpr) {
@@ -523,6 +591,10 @@ export class UIManager {
 
   public closeAllModals(): boolean {
     let closedAny = false;
+    if (this.topBar.getIsAddMenuOpen()) {
+      this.topBar.closeAddMenu(true);
+      closedAny = true;
+    }
     if (this.reframeModal.getIsOpen()) {
       this.reframeModal.cancel();
       closedAny = true;
@@ -603,8 +675,8 @@ export class UIManager {
     const hasImages = this.state.images.length > 0;
     this.titleScreen.setHasExistingImages(hasImages);
 
-    // If there are no images loaded and no dialog open, keep title screen visible
-    if (!hasImages) {
+    // If there are no images loaded and no live source/dialog open, keep title screen visible
+    if (!hasImages && !this.liveSourcePanel.isOpen()) {
       this.titleScreen.show();
     }
 

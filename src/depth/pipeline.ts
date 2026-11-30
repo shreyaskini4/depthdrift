@@ -27,18 +27,25 @@ import type {
   ExecutionProvider,
   ModelConfig,
   ModelPipeline,
+  PipelineEstimateOptions,
 } from './types';
 import { DEFAULT_MODEL_CACHE_NAME, ModelCacheManager } from './cache';
 import { preprocessImage } from './preprocess';
 import { postprocessDepthTensor } from './postprocess';
 import { createSyntheticDepth } from './synthetic';
 
-// Configure ONNX Runtime Web local WASM binaries paths
+// Configure ONNX Runtime Web local WASM binaries paths.
+// Inside a bundled Web Worker, keep numThreads = 1 and proxy = false so Emscripten
+// does not spawn nested pthread workers pointing at depth.worker.js.
 try {
   ort.env.wasm.wasmPaths = '/wasm/';
-  ort.env.wasm.numThreads = typeof navigator !== 'undefined'
-    ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1))
-    : 1;
+  const isWorker = typeof window === 'undefined' && typeof self !== 'undefined';
+  ort.env.wasm.numThreads = isWorker
+    ? 1
+    : typeof navigator !== 'undefined'
+      ? Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1))
+      : 1;
+  ort.env.wasm.proxy = false;
 } catch {
   // Best-effort config
 }
@@ -330,7 +337,10 @@ export class ONNXModelPipeline implements ModelPipeline {
   /**
    * Inspect session metadata to determine expected input rank and spatial dimensions.
    */
-  private resolveInputSpec(inputName: string): {
+  private resolveInputSpec(
+    inputName: string,
+    requestedInputSize?: number
+  ): {
     rank: 4 | 5;
     targetWidth: number;
     targetHeight: number;
@@ -338,6 +348,8 @@ export class ONNXModelPipeline implements ModelPipeline {
     let rank: 4 | 5 = this.config.inputRank ?? 4;
     let targetWidth = this.config.inputWidth;
     let targetHeight = this.config.inputHeight;
+    let hasFixedHeight = false;
+    let hasFixedWidth = false;
 
     try {
       const metadataMap = (
@@ -358,11 +370,24 @@ export class ONNXModelPipeline implements ModelPipeline {
         }
         const hDim = meta.dimensions[meta.dimensions.length - 2];
         const wDim = meta.dimensions[meta.dimensions.length - 1];
-        if (typeof hDim === 'number' && hDim > 0) targetHeight = hDim;
-        if (typeof wDim === 'number' && wDim > 0) targetWidth = wDim;
+        if (typeof hDim === 'number' && hDim > 0) {
+          targetHeight = hDim;
+          hasFixedHeight = true;
+        }
+        if (typeof wDim === 'number' && wDim > 0) {
+          targetWidth = wDim;
+          hasFixedWidth = true;
+        }
       }
     } catch {
       // Fallback to static model config
+    }
+
+    if (requestedInputSize && requestedInputSize > 0 && !hasFixedHeight && !hasFixedWidth) {
+      // ViT-S/14 patch size requires dimensions to be multiples of 14
+      const snapped = Math.max(140, Math.round(requestedInputSize / 14) * 14);
+      targetWidth = snapped;
+      targetHeight = snapped;
     }
 
     return { rank, targetWidth, targetHeight };
@@ -370,7 +395,7 @@ export class ONNXModelPipeline implements ModelPipeline {
 
   private async runInference(
     imageBitmap: ImageBitmap,
-    options?: { maxDimension?: number }
+    options?: PipelineEstimateOptions
   ): Promise<DepthResult> {
     if (!this.session) {
       throw new Error(`Pipeline ${this.name} session is not active.`);
@@ -378,7 +403,7 @@ export class ONNXModelPipeline implements ModelPipeline {
 
     // 1. Determine input node name & expected tensor shape dynamically
     const inputName = this.session.inputNames[0] || 'pixel_values';
-    const { rank, targetWidth, targetHeight } = this.resolveInputSpec(inputName);
+    const { rank, targetWidth, targetHeight } = this.resolveInputSpec(inputName, options?.inputSize);
 
     // 2. Preprocess Image
     const { tensor: baseTensor, originalWidth, originalHeight } = preprocessImage(imageBitmap, {
@@ -413,8 +438,10 @@ export class ONNXModelPipeline implements ModelPipeline {
     // 4. Postprocess Tensor (invert metric/direct depth so 1.0 = near, 0.0 = far)
     const result = postprocessDepthTensor(outputTensor, originalWidth, originalHeight, {
       invert: this.config.outputType === 'metric',
-      resampleToOriginal: true,
+      resampleToOriginal: options?.resampleToOriginal ?? true,
       maxDimension: options?.maxDimension,
+      rollingState: options?.rollingState,
+      rollingAlpha: options?.rollingAlpha,
     });
 
     result.provider = this.activeProvider;
@@ -424,7 +451,7 @@ export class ONNXModelPipeline implements ModelPipeline {
 
   public async estimate(
     imageBitmap: ImageBitmap,
-    options?: { maxDimension?: number }
+    options?: PipelineEstimateOptions
   ): Promise<DepthResult> {
     if (!this.session) {
       throw new Error(`Pipeline ${this.name} is not initialized.`);
@@ -493,18 +520,19 @@ export class HeuristicModelPipeline implements ModelPipeline {
 
   public async estimate(
     imageBitmap: ImageBitmap,
-    options?: { maxDimension?: number }
+    options?: PipelineEstimateOptions
   ): Promise<DepthResult> {
     let targetW = imageBitmap.width;
     let targetH = imageBitmap.height;
 
-    if (options?.maxDimension && (targetW > options.maxDimension || targetH > options.maxDimension)) {
+    const maxDim = options?.maxDimension ?? options?.inputSize;
+    if (maxDim && (targetW > maxDim || targetH > maxDim)) {
       const aspect = targetW / targetH;
       if (targetW > targetH) {
-        targetW = options.maxDimension;
+        targetW = maxDim;
         targetH = Math.max(1, Math.round(targetW / aspect));
       } else {
-        targetH = options.maxDimension;
+        targetH = maxDim;
         targetW = Math.max(1, Math.round(targetH * aspect));
       }
     }
@@ -599,7 +627,7 @@ export class CompositeModelPipeline implements ModelPipeline {
 
   public async estimate(
     imageBitmap: ImageBitmap,
-    options?: { maxDimension?: number }
+    options?: PipelineEstimateOptions
   ): Promise<DepthResult> {
     try {
       return await this.activePipeline.estimate(imageBitmap, options);

@@ -54,6 +54,10 @@ uniform vec3 uGradA;
 uniform vec3 uGradB;
 uniform vec3 uGradC;
 uniform float uGradMix;
+uniform float uUseLiveTex;
+uniform sampler2D uColorTex;
+uniform sampler2D uDepthTex;
+uniform float uLiveAspect;
 
 // Custom Attributes
 attribute vec3 sourceColor;
@@ -64,6 +68,7 @@ attribute float salience;
 attribute float targetSalience;
 attribute float sourceDepth;
 attribute float targetDepth;
+attribute vec2 uvCoord;
 
 // Varyings to Fragment Shader
 varying vec3 vColor;
@@ -298,13 +303,34 @@ vec3 gradientMap(float l) {
 }
 
 void main() {
-  // Interpolate between current and target image during morphing
-  vec3 basePos = mix(position, targetPosition, uMorphProgress);
-  vec3 baseColor = mix(sourceColor, targetColor, uMorphProgress);
-  float sal = mix(salience, targetSalience, uMorphProgress);
-  float dep = tuneDepth(mix(sourceDepth, targetDepth, uMorphProgress));
   float seed = randomSeed.x;
   gSeed2 = randomSeed.y;
+
+  vec3 basePos;
+  vec3 baseColor;
+  float sal;
+  float dep;
+
+  if (uUseLiveTex >= 0.5) {
+    vec3 texColor = texture2D(uColorTex, uvCoord).rgb;
+    float luma = dot(texColor, vec3(0.299, 0.587, 0.114));
+    if (hash11(seed) > pow(max(luma, 0.0), 0.8) * 1.15) {
+      gl_PointSize = 0.0;
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
+    float texDepth = texture2D(uDepthTex, uvCoord).r;
+    basePos = vec3((uvCoord.x - 0.5) * uLiveAspect, uvCoord.y - 0.5, 0.0);
+    baseColor = texColor;
+    sal = clamp(luma, 0.0, 1.0);
+    dep = tuneDepth(texDepth);
+  } else {
+    // Interpolate between current and target image during morphing
+    basePos = mix(position, targetPosition, uMorphProgress);
+    baseColor = mix(sourceColor, targetColor, uMorphProgress);
+    sal = mix(salience, targetSalience, uMorphProgress);
+    dep = tuneDepth(mix(sourceDepth, targetDepth, uMorphProgress));
+  }
 
   // Apply base depth scale
   basePos.z = (dep - 0.5) * uDepthScale;

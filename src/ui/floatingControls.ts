@@ -31,6 +31,7 @@ import type {
 import { AudioPanel } from './audioPanel';
 import { ExportPanel } from './exportPanel';
 import { ICONS } from './icons';
+import type { LiveSourceKind } from './liveSourcePanel';
 import { LooksPanel } from './looksPanel';
 
 export interface FloatingControlsOptions {
@@ -58,6 +59,7 @@ export interface FloatingControlsOptions {
   onAudioMappingToggle?: (band: keyof AudioMappings) => void;
   getEngine?: () => ParticleEngine;
   getOverlayCanvas?: () => HTMLCanvasElement;
+  getLiveSourceKind?: () => LiveSourceKind | null;
 }
 
 const MODES: { name: ModeName; label: string; shortcut: string }[] = [
@@ -347,6 +349,10 @@ export class FloatingControls {
     const dot = this.container.querySelector<HTMLElement>('.dock-audio-dot');
     trigger?.classList.toggle('has-active', isAudioActive);
     dot?.classList.toggle('visible', isAudioActive);
+  }
+
+  public syncLiveSourceState(): void {
+    this.exportPanel?.syncState();
   }
 
   public updateAudioMeter(frame: AudioFrameData): void {
@@ -883,6 +889,7 @@ export class FloatingControls {
       getOverlayCanvas,
       getColorMode: () => this.currentColorMode,
       getAudioState: this.options.getAudioState,
+      getLiveSourceKind: this.options.getLiveSourceKind,
       onToggleRecordVideo: () => this.options.onToggleRecordVideo(),
       onShowToast: (msg) => this.options.onShowToast?.(msg),
       getTriggerButton: () => this.container.querySelector<HTMLButtonElement>('.btn-export-panel'),

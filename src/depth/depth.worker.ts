@@ -36,7 +36,7 @@ import {
   HeuristicModelPipeline,
   ONNXModelPipeline,
 } from './pipeline';
-import { computeDepthStats } from './postprocess';
+import { computeDepthStats, createRollingPercentileState } from './postprocess';
 
 interface WorkerContext {
   postMessage(message: DepthWorkerResponse, transfer?: Transferable[]): void;
@@ -49,6 +49,8 @@ const cacheManager = new ModelCacheManager(DEFAULT_MODEL_CACHE_NAME);
 let compositePipeline: CompositeModelPipeline | null = null;
 let currentModelId: DepthModelId = 'v2-small';
 let currentCustomUrl: string | undefined;
+let liveRollingState = createRollingPercentileState();
+let requestQueue: Promise<void> = Promise.resolve();
 
 function getOrCreatePipeline(
   preferWebGPU: boolean = true,
@@ -88,9 +90,16 @@ function getOrCreatePipeline(
   return compositePipeline;
 }
 
-workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
+workerScope.onmessage = (event: MessageEvent<DepthWorkerRequest>) => {
   const request = event.data;
   if (!request || !request.type) return;
+
+  requestQueue = requestQueue
+    .catch(() => {})
+    .then(() => handleWorkerMessage(request));
+};
+
+async function handleWorkerMessage(request: DepthWorkerRequest): Promise<void> {
 
   const { type, id, imageBitmap, modelUrl, modelId: reqModelId, options } = request;
   const resolvedModelId: DepthModelId = reqModelId || options?.modelId || currentModelId || 'v2-small';
@@ -111,6 +120,7 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
         };
 
         await pipeline.init(onProgress);
+        liveRollingState = createRollingPercentileState();
 
         const completeResponse: DepthWorkerResponse = {
           type: 'INIT_COMPLETE',
@@ -130,6 +140,11 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
           throw new Error('ESTIMATE request received without an ImageBitmap payload.');
         }
 
+        const isLive = !!options?.live;
+        if (isLive && options?.resetRollingBounds) {
+          liveRollingState = createRollingPercentileState();
+        }
+
         const preferWebGPU = options?.preferWebGPU ?? true;
         const pipeline = getOrCreatePipeline(preferWebGPU, resolvedModelId, modelUrl);
 
@@ -143,27 +158,35 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
           });
         }
 
-        workerScope.postMessage({
-          type: 'INIT_PROGRESS',
-          id,
-          progress: {
-            stage: 'inferring',
-            progress: 50,
-            message: 'Calculating monocular depth tensor...',
-          },
-        });
+        if (!isLive) {
+          workerScope.postMessage({
+            type: 'INIT_PROGRESS',
+            id,
+            progress: {
+              stage: 'inferring',
+              progress: 50,
+              message: 'Calculating monocular depth tensor...',
+            },
+          });
+        }
 
         const depthResult = await pipeline.estimate(imageBitmap, {
           maxDimension: options?.maxDimension,
+          inputSize: options?.inputSize,
+          resampleToOriginal: options?.resampleToOriginal ?? !isLive,
+          rollingState: isLive && options?.rollingBounds !== false ? liveRollingState : undefined,
+          rollingAlpha: options?.rollingAlpha,
         });
 
         depthResult.provider = pipeline.provider;
         depthResult.source = pipeline.provider === 'heuristic' ? 'heuristic' : 'model';
 
-        const stats = computeDepthStats(depthResult.data);
-        console.log(
-          `[Drift Depth Worker] Model=${resolvedModelId} | Depth result: min=${stats.min.toFixed(4)}, max=${stats.max.toFixed(4)}, mean=${stats.mean.toFixed(4)}, std=${stats.std.toFixed(4)} | Provider: ${pipeline.provider.toUpperCase()} | Source: ${depthResult.source.toUpperCase()}`
-        );
+        if (!isLive) {
+          const stats = computeDepthStats(depthResult.data);
+          console.log(
+            `[Drift Depth Worker] Model=${resolvedModelId} | Depth result: min=${stats.min.toFixed(4)}, max=${stats.max.toFixed(4)}, mean=${stats.mean.toFixed(4)}, std=${stats.std.toFixed(4)} | Provider: ${pipeline.provider.toUpperCase()} | Source: ${depthResult.source.toUpperCase()}`
+          );
+        }
 
         try {
           imageBitmap.close();
@@ -224,4 +247,4 @@ workerScope.onmessage = async (event: MessageEvent<DepthWorkerRequest>) => {
     };
     workerScope.postMessage(errorResponse);
   }
-};
+}

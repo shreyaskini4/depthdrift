@@ -49,17 +49,19 @@ console.log('======================================================\n');
 console.log('=== SECTION 1: DEBUG READOUT & TELEMETRY BADGE VERIFICATION ===');
 
 const telemetrySrc = fs.readFileSync('src/ui/telemetryBadge.ts', 'utf-8');
+const typesSrc = fs.readFileSync('src/types.ts', 'utf-8');
+const telemetryDataSrc = telemetrySrc + '\n' + typesSrc;
 const uiManagerSrc = fs.readFileSync('src/ui/uiManager.ts', 'utf-8');
 const mainSrc = fs.readFileSync('src/main.ts', 'utf-8');
 
 // 1.1 Interface and existing telemetry preservation
 const hasExistingFields =
-  telemetrySrc.includes('fps: number;') &&
-  telemetrySrc.includes('width: number;') &&
-  telemetrySrc.includes('height: number;') &&
-  telemetrySrc.includes('particleCount?: number;') &&
-  telemetrySrc.includes('dpr?: number;') &&
-  telemetrySrc.includes('provider?: string;');
+  telemetryDataSrc.includes('fps: number;') &&
+  telemetryDataSrc.includes('width: number;') &&
+  telemetryDataSrc.includes('height: number;') &&
+  telemetryDataSrc.includes('particleCount?: number;') &&
+  telemetryDataSrc.includes('dpr?: number;') &&
+  telemetryDataSrc.includes('provider?: string;');
 
 assert(
   'Telemetry Specs',
@@ -70,12 +72,12 @@ assert(
 
 // 1.2 Added iCamera & Pointerdown Target Fields in TelemetryData
 const hasCameraTelemetryFields =
-  telemetrySrc.includes('yaw?: number;') &&
-  telemetrySrc.includes('pitch?: number;') &&
-  telemetrySrc.includes('zoom?: number;') &&
-  telemetrySrc.includes('panX?: number;') &&
-  telemetrySrc.includes('panY?: number;') &&
-  telemetrySrc.includes('pointerTarget?: string;');
+  telemetryDataSrc.includes('yaw?: number;') &&
+  telemetryDataSrc.includes('pitch?: number;') &&
+  telemetryDataSrc.includes('zoom?: number;') &&
+  telemetryDataSrc.includes('panX?: number;') &&
+  telemetryDataSrc.includes('panY?: number;') &&
+  telemetryDataSrc.includes('pointerTarget?: string;');
 
 assert(
   'Telemetry Specs',

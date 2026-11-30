@@ -18,6 +18,7 @@ import type {
   DriftBar,
   EngineRenderState,
   GradeSettings,
+  LiveSourceInput,
   Look,
   LookApplyOptions,
   ModeName,
@@ -197,6 +198,9 @@ export class ThreeParticleEngine implements ParticleEngine {
   private cachedImageData: ImageData | null = null;
   private edgeSmoothTimer: ReturnType<typeof setTimeout> | null = null;
   private imageAspect: number = 1.0;
+  private stillImageAspect: number = 1.0;
+  private stillDataCount: number = MAX_PARTICLE_CAPACITY;
+  private isLiveSource: boolean = false;
   private baseCamZ = 2.0;
   private travelBlend: number = 0;
   private alphaNorm: number = 1.0;
@@ -369,6 +373,7 @@ export class ThreeParticleEngine implements ParticleEngine {
     this.geometry.setAttribute('targetSalience', new THREE.BufferAttribute(targetSaliences, 1));
     this.geometry.setAttribute('sourceDepth', new THREE.BufferAttribute(sourceDepths, 1));
     this.geometry.setAttribute('targetDepth', new THREE.BufferAttribute(targetDepths, 1));
+    this.geometry.setAttribute('uvCoord', new THREE.BufferAttribute(this.createShuffledUvCoords(capacity), 2));
 
     // Shader Material
     this.material = new THREE.ShaderMaterial({
@@ -420,6 +425,10 @@ export class ThreeParticleEngine implements ParticleEngine {
         uGradB: { value: setVec3FromHex(new THREE.Vector3(), this.settings.grade?.b ?? DEFAULT_GRADE.b) },
         uGradC: { value: setVec3FromHex(new THREE.Vector3(), this.settings.grade?.c ?? DEFAULT_GRADE.c) },
         uGradMix: { value: this.settings.grade?.mix ?? DEFAULT_GRADE.mix },
+        uUseLiveTex: { value: 0.0 },
+        uColorTex: { value: null },
+        uDepthTex: { value: null },
+        uLiveAspect: { value: 1.0 },
       },
       transparent: true,
       depthTest: false,
@@ -441,6 +450,39 @@ export class ThreeParticleEngine implements ParticleEngine {
 
     // Initial clear color
     this.updateClearColor(this.settings.colorMode);
+  }
+
+  private createShuffledUvCoords(capacity: number): Float32Array {
+    const uvCoords = new Float32Array(capacity * 2);
+    const cols = Math.ceil(Math.sqrt(capacity));
+    const rows = Math.ceil(capacity / cols);
+
+    let idx = 0;
+    for (let gy = 0; gy < rows && idx < capacity; gy++) {
+      for (let gx = 0; gx < cols && idx < capacity; gx++) {
+        const u = Math.min(1, Math.max(0, (gx + 0.5 + (Math.random() - 0.5) * 0.85) / cols));
+        const v = Math.min(1, Math.max(0, (gy + 0.5 + (Math.random() - 0.5) * 0.85) / rows));
+        const i2 = idx * 2;
+        uvCoords[i2] = u;
+        uvCoords[i2 + 1] = v;
+        idx++;
+      }
+    }
+
+    for (let i = capacity - 1; i > 0; i--) {
+      const j = (Math.random() * (i + 1)) | 0;
+      if (i === j) continue;
+      const i2 = i * 2;
+      const j2 = j * 2;
+      const tu = uvCoords[i2];
+      const tv = uvCoords[i2 + 1];
+      uvCoords[i2] = uvCoords[j2];
+      uvCoords[i2 + 1] = uvCoords[j2 + 1];
+      uvCoords[j2] = tu;
+      uvCoords[j2 + 1] = tv;
+    }
+
+    return uvCoords;
   }
 
   private effectivePixelRatio(): number {
@@ -541,6 +583,7 @@ export class ThreeParticleEngine implements ParticleEngine {
       }
 
       this.currentDataCount = count;
+      this.stillDataCount = count;
       this.isMorphing = true;
       this.morphStartTime = performance.now();
       this.morphDuration = 800;
@@ -568,10 +611,12 @@ export class ThreeParticleEngine implements ParticleEngine {
       this.material.uniforms.uMorphProgress.value = 0.0;
       this.isMorphing = false;
       this.currentDataCount = count;
+      this.stillDataCount = count;
     }
 
     if (data.aspect) {
       this.imageAspect = data.aspect;
+      this.stillImageAspect = data.aspect;
       this.fitCamera();
       this.clampPan();
     }
@@ -622,7 +667,13 @@ export class ThreeParticleEngine implements ParticleEngine {
     // Always sample at full MAX_PARTICLE_CAPACITY; the user's particleCount only changes the draw range
     const targetCount = MAX_PARTICLE_CAPACITY;
     const sampled = sampleImageAndDepth(this.cachedImageData, refinedDepth, targetCount);
+    this.isLiveSource = false;
+    this.material.uniforms.uUseLiveTex.value = 0.0;
+    this.material.uniforms.uColorTex.value = null;
+    this.material.uniforms.uDepthTex.value = null;
+
     this.imageAspect = sampled.aspect || (pixels.width / Math.max(1, pixels.height)) || 1.0;
+    this.stillImageAspect = this.imageAspect;
     this.lastContentCenter = sampled.contentCenter || { x: 0, y: 0 };
 
     // Reset pan, yaw, pitch, and zoom on every setImage
@@ -637,6 +688,68 @@ export class ThreeParticleEngine implements ParticleEngine {
     this.fitCamera();
     this.clampPan();
     this.applySampledData(sampled, true);
+  }
+
+  public setLiveSource(source: LiveSourceInput): void {
+    const { color, depth, aspect } = source;
+    color.minFilter = THREE.LinearFilter;
+    color.magFilter = THREE.LinearFilter;
+    color.generateMipmaps = false;
+    color.needsUpdate = true;
+
+    depth.minFilter = THREE.LinearFilter;
+    depth.magFilter = THREE.LinearFilter;
+    depth.generateMipmaps = false;
+    depth.needsUpdate = true;
+
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1.0;
+    this.material.uniforms.uColorTex.value = color;
+    this.material.uniforms.uDepthTex.value = depth;
+    this.material.uniforms.uLiveAspect.value = safeAspect;
+    this.material.uniforms.uUseLiveTex.value = 1.0;
+    this.material.needsUpdate = true;
+
+    this.isLiveSource = true;
+    this.currentDataCount = MAX_PARTICLE_CAPACITY;
+    this.imageAspect = safeAspect;
+    this.isMorphing = false;
+    this.material.uniforms.uMorphProgress.value = 0.0;
+
+    this.fitCamera();
+    this.clampPan();
+
+    const effectiveCount = this.fpsRegulator
+      ? Math.min(this.currentDataCount, this.fpsRegulator.getEffectiveParticleCount())
+      : Math.min(this.currentDataCount, this.settings.particleCount);
+    this.geometry.setDrawRange(0, effectiveCount);
+  }
+
+  public clearLiveSource(): void {
+    if (!this.isLiveSource) {
+      this.material.uniforms.uUseLiveTex.value = 0.0;
+      return;
+    }
+
+    this.isLiveSource = false;
+    this.material.uniforms.uUseLiveTex.value = 0.0;
+    this.material.uniforms.uColorTex.value = null;
+    this.material.uniforms.uDepthTex.value = null;
+    this.material.needsUpdate = true;
+
+    this.currentDataCount = this.stillDataCount;
+    this.imageAspect = this.stillImageAspect;
+    this.fitCamera();
+    this.clampPan();
+
+    this.material.uniforms.uMorphProgress.value = 0.0;
+    this.isMorphing = true;
+    this.morphStartTime = performance.now();
+    this.morphDuration = 800;
+
+    const effectiveCount = this.fpsRegulator
+      ? Math.min(this.currentDataCount, this.fpsRegulator.getEffectiveParticleCount())
+      : Math.min(this.currentDataCount, this.settings.particleCount);
+    this.geometry.setDrawRange(0, effectiveCount);
   }
 
   private applyCenterOnContent(immediate: boolean = false): void {
@@ -1426,6 +1539,7 @@ export class ThreeParticleEngine implements ParticleEngine {
   }
 
   public sampleDepthAtScreen(x: number, y: number): number | null {
+    if (this.isLiveSource) return null;
     const depth = this.getTunedDepth();
     if (!depth || depth.width <= 0 || depth.height <= 0) return null;
     const world = this.screenToWorld(x, y);
@@ -1868,6 +1982,10 @@ export class ThreeParticleEngine implements ParticleEngine {
     const gl = this.renderer.getContext();
     const val = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
     return typeof val === 'number' && val > 0 ? val : 4096;
+  }
+
+  public getRenderer(): THREE.WebGLRenderer {
+    return this.renderer;
   }
 
   public exportPointCloudData(): PointCloudData {

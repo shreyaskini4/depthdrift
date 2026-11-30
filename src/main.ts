@@ -5,7 +5,7 @@
 
 import './style.css';
 import { AudioEngine } from './audio';
-import { createDepthEstimator, createSyntheticDepth } from './depth';
+import { createDepthEstimator, createSyntheticDepth, RealtimeDepthLoop } from './depth';
 import { createParticleEngine } from './engine';
 import { exportSnapshot, VideoRecorder } from './export';
 import { OverlayRendererImpl } from './overlays';
@@ -22,6 +22,7 @@ import type {
 import {
   decodeLookFromHash,
   GestureController,
+  type LiveSourceKind,
   loadCurrentSettingsLook,
   saveCurrentSettingsLook,
   TiltController,
@@ -165,6 +166,10 @@ class DriftApp {
   private settingsSaveTimer: number | null = null;
   private unsubscribeEngineChange: (() => void) | null = null;
   private unsubscribeAudioChange: (() => void) | null = null;
+  private realtimeDepthLoop: RealtimeDepthLoop | null = null;
+  private savedParticleCountBeforeLive: number | null = null;
+  private liveDepthHz: number | null = null;
+  private liveDepthMode: 'model' | 'heuristic' | undefined = undefined;
 
   constructor() {
     this.particleCanvas = document.getElementById('particle-canvas') as HTMLCanvasElement;
@@ -264,6 +269,12 @@ class DriftApp {
       },
       getEngine: () => this.particleEngine,
       getOverlayCanvas: () => this.overlayCanvas,
+      onLiveVideoReady: (video, kind, mirrored) => this.handleLiveVideoReady(video, kind, mirrored),
+      onLiveSourceClosed: () => this.handleLiveSourceClosed(),
+      onLiveMirrorChange: (mirrored) => this.realtimeDepthLoop?.setMirrored(mirrored),
+      onFreezeFrame: (canvas) => {
+        void this.handleFreezeFrame(canvas);
+      },
     });
 
     this.unsubscribeAudioChange = this.audioEngine.onChange((audioState) => {
@@ -326,6 +337,145 @@ class DriftApp {
     // Start background model download & initialization
     this.initDepthModel();
   }
+
+  private handleLiveVideoReady(
+    video: HTMLVideoElement,
+    _kind: LiveSourceKind,
+    mirrored: boolean
+  ): void {
+    if (this.realtimeDepthLoop) {
+      this.realtimeDepthLoop.stop();
+      this.realtimeDepthLoop = null;
+    }
+
+    if (this.savedParticleCountBeforeLive === null) {
+      this.savedParticleCountBeforeLive = this.state.settings.particleCount;
+    }
+
+    // Live mode performance default: 200k particles with adaptive FPS regulator enabled
+    this.updateSettings({
+      particleCount: 200_000,
+      adaptiveFPS: true,
+    });
+
+    const renderer = this.particleEngine.getRenderer?.();
+    if (!renderer) {
+      console.warn('[Drift] WebGLRenderer unavailable for RealtimeDepthLoop.');
+      return;
+    }
+
+    this.realtimeDepthLoop = new RealtimeDepthLoop({
+      video,
+      estimator: this.depthEstimator,
+      renderer,
+      inputSize: 308,
+      mirrored,
+      onSourceReady: (source) => {
+        this.particleEngine.setLiveSource(source);
+      },
+      onTelemetry: (t) => {
+        this.liveDepthHz = t.hz;
+        this.liveDepthMode = t.mode;
+        this.uiManager.updateTelemetry({
+          ...this.particleEngine.getRenderState(),
+          liveDepthHz: t.hz,
+          liveDepthMode: t.mode,
+        });
+      },
+      onNotice: (msg) => {
+        this.uiManager.showToast(msg, 4500);
+      },
+    });
+
+    this.realtimeDepthLoop.start();
+    if (document.hidden) {
+      this.realtimeDepthLoop.pause();
+    }
+    this.uiManager.syncLiveSourceState();
+  }
+
+  private handleLiveSourceClosed(): void {
+    if (this.realtimeDepthLoop) {
+      this.realtimeDepthLoop.stop();
+      this.realtimeDepthLoop = null;
+    }
+
+    this.clearLiveTelemetry();
+    this.particleEngine.clearLiveSource();
+    this.restoreSavedParticleCount();
+    this.uiManager.syncLiveSourceState();
+  }
+
+  private async handleFreezeFrame(canvas: HTMLCanvasElement): Promise<void> {
+    if (this.realtimeDepthLoop) {
+      this.realtimeDepthLoop.stop();
+      this.realtimeDepthLoop = null;
+    }
+
+    this.clearLiveTelemetry();
+    this.restoreSavedParticleCount();
+
+    try {
+      const imageBitmap = await createImageBitmap(canvas);
+      const previewUrl = canvas.toDataURL('image/jpeg', 0.85);
+
+      if (this.state.images.length >= 4) {
+        this.state.images.forEach((img) => disposeImageItem(img));
+        this.state.images = [];
+        this.state.currentIndex = -1;
+      }
+
+      const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const item: ImageItem = {
+        id: `img_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        fileName: `freeze-${timestamp}.jpg`,
+        fileSize: previewUrl.length,
+        imageBitmap,
+        previewUrl,
+        status: 'pending',
+      };
+
+      this.state.images.push(item);
+      this.state.currentIndex = this.state.images.length - 1;
+      this.uiManager.updateImages(this.state.images, this.state.currentIndex);
+
+      // Close live panel (triggers handleLiveSourceClosed -> clearLiveSource & ExportPanel sync)
+      this.uiManager.closeLiveSource();
+
+      // Run full-quality still depth pipeline so frozen frame matches normal still look
+      await this.processImageDepth(item);
+    } catch (err) {
+      console.error('[Drift] Failed to freeze live frame:', err);
+      this.uiManager.closeLiveSource();
+      this.uiManager.showToast('Failed to capture frame', 3500);
+    }
+  }
+
+  private clearLiveTelemetry(): void {
+    this.liveDepthHz = null;
+    this.liveDepthMode = undefined;
+    this.uiManager.updateTelemetry({
+      ...this.particleEngine.getRenderState(),
+      liveDepthHz: null,
+      liveDepthMode: '',
+    });
+  }
+
+  private restoreSavedParticleCount(): void {
+    if (this.savedParticleCountBeforeLive !== null) {
+      const restored = this.savedParticleCountBeforeLive;
+      this.savedParticleCountBeforeLive = null;
+      this.updateSettings({ particleCount: restored });
+    }
+  }
+
+  private onVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.realtimeDepthLoop?.pause();
+    } else {
+      this.realtimeDepthLoop?.resume();
+    }
+  };
 
   private handleClickToFocus(clientX: number, clientY: number): void {
     const sampledFocus = this.particleEngine.sampleDepthAtScreen?.(clientX, clientY);
@@ -828,6 +978,7 @@ class DriftApp {
   private setupWindowEvents(): void {
     window.addEventListener('resize', () => this.handleResize());
     window.addEventListener('hashchange', this.onHashChange);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
 
     if (typeof ResizeObserver !== 'undefined' && this.particleCanvas) {
       this.canvasResizeObserver = new ResizeObserver((entries) => {
@@ -877,7 +1028,11 @@ class DriftApp {
       this.overlayRenderer.render(renderState, renderState.overlays);
 
       // 3. Update real-time HUD telemetry (live FPS from FPSRegulator, dimensions, particles)
-      this.uiManager.updateTelemetry(renderState);
+      this.uiManager.updateTelemetry({
+        ...renderState,
+        liveDepthHz: this.liveDepthHz,
+        liveDepthMode: this.liveDepthMode,
+      });
 
       // 4. Composite video stream frame if currently recording
       if (this.videoRecorder && this.videoRecorder.isRecording()) {
@@ -890,6 +1045,11 @@ class DriftApp {
 
   public dispose(): void {
     window.removeEventListener('hashchange', this.onHashChange);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    if (this.realtimeDepthLoop) {
+      this.realtimeDepthLoop.stop();
+      this.realtimeDepthLoop = null;
+    }
     if (this.unsubscribeEngineChange) {
       this.unsubscribeEngineChange();
       this.unsubscribeEngineChange = null;

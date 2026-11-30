@@ -21,6 +21,7 @@ import type {
   DepthResult,
   DepthWorkerRequest,
   DepthWorkerResponse,
+  LiveDepthEstimateOptions,
 } from '@/types';
 import { ModelCacheManager } from './cache';
 import { createSyntheticDepth } from './synthetic';
@@ -90,10 +91,12 @@ export class DepthEstimatorImpl implements DepthEstimator {
       case 'ESTIMATE_RESULT':
         this.pendingRequests.delete(data.id);
         if (data.result) {
-          const stats = computeDepthStats(data.result.data);
-          console.log(
-            `[Drift Depth] Processed depth: min=${stats.min.toFixed(4)}, max=${stats.max.toFixed(4)}, mean=${stats.mean.toFixed(4)}, std=${stats.std.toFixed(4)}, provider=${data.result.provider || 'wasm'}, source=${data.result.source || 'model'}`
-          );
+          if (!data.id.startsWith('live_')) {
+            const stats = computeDepthStats(data.result.data);
+            console.log(
+              `[Drift Depth] Processed depth: min=${stats.min.toFixed(4)}, max=${stats.max.toFixed(4)}, mean=${stats.mean.toFixed(4)}, std=${stats.std.toFixed(4)}, provider=${data.result.provider || 'wasm'}, source=${data.result.source || 'model'}`
+            );
+          }
           pending.resolve(data.result);
         } else {
           pending.reject(new Error('Depth worker returned empty result.'));
@@ -348,6 +351,66 @@ export class DepthEstimatorImpl implements DepthEstimator {
       };
 
       // Transfer ImageBitmap for zero-copy transmission to worker
+      worker.postMessage(request, [imageBitmap]);
+    });
+  }
+
+  /**
+   * Fast non-logging, zero-copy live-frame depth estimation for real-time video streams.
+   * Transfers ownership of `imageBitmap` to the worker (or closes it in fallback mode).
+   */
+  public async estimateLiveFrame(
+    imageBitmap: ImageBitmap,
+    options: LiveDepthEstimateOptions = {}
+  ): Promise<DepthResult> {
+    const worker = this.worker;
+    if (this.fallbackOnly || !worker) {
+      try {
+        return await this.computeLocalFallback(imageBitmap);
+      } finally {
+        try {
+          imageBitmap.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const reqId = this.nextId('live');
+    const inputSize = options.inputSize ?? 308;
+
+    return new Promise<DepthResult>((resolve, reject) => {
+      this.pendingRequests.set(reqId, {
+        resolve: (result?: unknown) => {
+          if (result) {
+            resolve(result as DepthResult);
+          } else {
+            reject(new Error('Depth worker returned empty live result.'));
+          }
+        },
+        reject: (err) => {
+          reject(err);
+        },
+      });
+
+      const request: DepthWorkerRequest = {
+        type: 'ESTIMATE',
+        id: reqId,
+        imageBitmap,
+        modelId: this.modelId,
+        options: {
+          preferWebGPU: true,
+          live: true,
+          inputSize,
+          maxDimension: options.maxDimension ?? inputSize,
+          resampleToOriginal: options.resampleToOriginal ?? false,
+          rollingBounds: options.rollingBounds ?? true,
+          rollingAlpha: options.rollingAlpha ?? 0.15,
+          resetRollingBounds: options.resetRollingBounds ?? false,
+          modelId: this.modelId,
+        },
+      };
+
       worker.postMessage(request, [imageBitmap]);
     });
   }

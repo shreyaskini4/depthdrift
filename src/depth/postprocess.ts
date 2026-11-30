@@ -15,12 +15,28 @@
 import type { DepthResult, DepthTuningSettings } from '@/types';
 import * as ort from 'onnxruntime-web';
 
+export interface RollingPercentileState {
+  initialized: boolean;
+  low: number;
+  high: number;
+}
+
+export function createRollingPercentileState(): RollingPercentileState {
+  return {
+    initialized: false,
+    low: 0,
+    high: 1,
+  };
+}
+
 export interface PostprocessOptions {
   invert?: boolean;
   resampleToOriginal?: boolean;
   maxDimension?: number;
   lowerPercentile?: number;
   upperPercentile?: number;
+  rollingState?: RollingPercentileState;
+  rollingAlpha?: number;
 }
 
 export interface DepthStats {
@@ -133,7 +149,9 @@ export function normalizeDepthArray(
   rawData: Float32Array,
   invert: boolean = false,
   lowerPercentile: number = 0.02,
-  upperPercentile: number = 0.98
+  upperPercentile: number = 0.98,
+  rollingState?: RollingPercentileState,
+  rollingAlpha: number = 0.15
 ): Float32Array {
   const len = rawData.length;
   if (len === 0) return new Float32Array(0);
@@ -168,6 +186,23 @@ export function normalizeDepthArray(
   if (maxVal <= minVal) {
     minVal = validSamples[0];
     maxVal = validSamples[validCount - 1];
+  }
+
+  // Optional exponential moving average of percentile bounds for live video (anti-pumping)
+  if (rollingState) {
+    if (!rollingState.initialized) {
+      rollingState.low = minVal;
+      rollingState.high = maxVal;
+      rollingState.initialized = true;
+    } else {
+      const alpha = Math.max(0.01, Math.min(1.0, rollingAlpha));
+      rollingState.low = rollingState.low * (1.0 - alpha) + minVal * alpha;
+      rollingState.high = rollingState.high * (1.0 - alpha) + maxVal * alpha;
+    }
+    if (rollingState.high > rollingState.low) {
+      minVal = rollingState.low;
+      maxVal = rollingState.high;
+    }
   }
 
   const range = maxVal - minVal;
@@ -209,6 +244,8 @@ export function postprocessDepthTensor(
     maxDimension,
     lowerPercentile = 0.02,
     upperPercentile = 0.98,
+    rollingState,
+    rollingAlpha = 0.15,
   } = options;
 
   const rawData = tensor.data as Float32Array;
@@ -216,8 +253,15 @@ export function postprocessDepthTensor(
   const tensorHeight = dims[dims.length - 2];
   const tensorWidth = dims[dims.length - 1];
 
-  // 1. Robust min-max normalization with 2%-98% percentile clipping
-  const normalizedModelDepth = normalizeDepthArray(rawData, invert, lowerPercentile, upperPercentile);
+  // 1. Robust min-max normalization with 2%-98% percentile clipping (optionally rolling EMA for live)
+  const normalizedModelDepth = normalizeDepthArray(
+    rawData,
+    invert,
+    lowerPercentile,
+    upperPercentile,
+    rollingState,
+    rollingAlpha
+  );
 
   // 2. If resample is not requested, return model resolution
   if (!resampleToOriginal) {

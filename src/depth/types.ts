@@ -19,7 +19,9 @@ import type {
   DepthEstimator,
   DepthWorkerRequest,
   DepthWorkerResponse,
+  LiveDepthEstimateOptions,
 } from '@/types';
+import type { RollingPercentileState } from './postprocess';
 
 export type {
   DepthCacheStatus,
@@ -29,6 +31,7 @@ export type {
   DepthEstimator,
   DepthWorkerRequest,
   DepthWorkerResponse,
+  LiveDepthEstimateOptions,
 };
 
 export type ExecutionProvider = 'webgpu' | 'wasm' | 'heuristic';
@@ -61,6 +64,14 @@ export interface ModelConfig {
   outputType: 'disparity' | 'metric';
 }
 
+export interface PipelineEstimateOptions {
+  maxDimension?: number;
+  inputSize?: number;
+  resampleToOriginal?: boolean;
+  rollingState?: RollingPercentileState;
+  rollingAlpha?: number;
+}
+
 export interface ModelPipeline {
   readonly id: string;
   readonly name: string;
@@ -70,7 +81,7 @@ export interface ModelPipeline {
   init(onProgress?: (event: DepthProgressEvent) => void): Promise<void>;
   estimate(
     imageBitmap: ImageBitmap,
-    options?: { maxDimension?: number }
+    options?: PipelineEstimateOptions
   ): Promise<DepthResult>;
   dispose(): void;
 }

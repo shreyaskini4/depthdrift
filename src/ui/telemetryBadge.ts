@@ -6,21 +6,9 @@
  * Throttled to ~250ms to prevent visual jitter and layout thrashing.
  */
 
-export interface TelemetryData {
-  fps: number;
-  width: number;
-  height: number;
-  particleCount?: number;
-  dpr?: number;
-  provider?: string;
-  yaw?: number;
-  pitch?: number;
-  zoom?: number;
-  panX?: number;
-  panY?: number;
-  alphaNorm?: number;
-  pointerTarget?: string;
-}
+import type { TelemetryData } from '@/types';
+
+export type { TelemetryData };
 
 export class TelemetryBadge {
   private container: HTMLElement;
@@ -38,6 +26,8 @@ export class TelemetryBadge {
   private zoomEl: HTMLElement | null = null;
   private panEl: HTMLElement | null = null;
   private alphaNormEl: HTMLElement | null = null;
+  private liveDepthSepEl: HTMLElement | null = null;
+  private liveDepthEl: HTMLElement | null = null;
   private targetEl: HTMLElement | null = null;
 
   private currentFps: number = 60;
@@ -52,6 +42,8 @@ export class TelemetryBadge {
   private currentPanX: number = 0;
   private currentPanY: number = 0;
   private currentAlphaNorm: number = 1.0;
+  private currentLiveDepthHz: number | null = null;
+  private currentLiveDepthMode: string | undefined = undefined;
   private currentPointerTarget: string = 'canvas#particle-canvas';
   private isDebugMode: boolean = false;
 
@@ -184,6 +176,12 @@ export class TelemetryBadge {
     if (data.alphaNorm !== undefined && Number.isFinite(data.alphaNorm)) {
       this.currentAlphaNorm = data.alphaNorm;
     }
+    if (data.liveDepthHz !== undefined) {
+      this.currentLiveDepthHz = data.liveDepthHz;
+    }
+    if (data.liveDepthMode !== undefined) {
+      this.currentLiveDepthMode = data.liveDepthMode;
+    }
     if (data.pointerTarget !== undefined) {
       this.currentPointerTarget = data.pointerTarget;
     }
@@ -265,6 +263,22 @@ export class TelemetryBadge {
       this.alphaNormEl.setAttribute('data-alpha-norm', this.currentAlphaNorm.toFixed(3));
     }
 
+    if (this.liveDepthEl && this.liveDepthSepEl) {
+      if (this.currentLiveDepthHz !== null && Number.isFinite(this.currentLiveDepthHz) && this.currentLiveDepthHz > 0) {
+        this.liveDepthEl.style.display = '';
+        this.liveDepthSepEl.style.display = '';
+        this.liveDepthEl.textContent = `live depth: ${this.currentLiveDepthHz.toFixed(1)} Hz`;
+        this.liveDepthEl.setAttribute('data-live-depth-hz', this.currentLiveDepthHz.toFixed(1));
+        if (this.currentLiveDepthMode) {
+          this.liveDepthEl.setAttribute('data-live-depth-mode', this.currentLiveDepthMode);
+          this.liveDepthEl.title = `Live Depth Rate (${this.currentLiveDepthMode})`;
+        }
+      } else {
+        this.liveDepthEl.style.display = 'none';
+        this.liveDepthSepEl.style.display = 'none';
+      }
+    }
+
     if (this.targetEl) {
       this.targetEl.textContent = `target: <${this.currentPointerTarget}>`;
       this.targetEl.setAttribute('data-target', this.currentPointerTarget);
@@ -294,6 +308,8 @@ export class TelemetryBadge {
         <span class="telemetry-item telemetry-pan" title="Camera Pan (x, y)">pan: (0.00, 0.00)</span>
         <span class="telemetry-sep" aria-hidden="true">·</span>
         <span class="telemetry-item telemetry-alpha-norm" title="Automatic Exposure Alpha Norm">alphaNorm: 1.00</span>
+        <span class="telemetry-sep telemetry-live-depth-sep" aria-hidden="true" style="display:none">·</span>
+        <span class="telemetry-item telemetry-live-depth" title="Live Depth Inference Rate" style="display:none">live depth: 0.0 Hz</span>
         <span class="telemetry-sep" aria-hidden="true">·</span>
         <span class="telemetry-item telemetry-target" title="Last pointerdown target element">target: &lt;${this.currentPointerTarget}&gt;</span>
       </div>
@@ -310,6 +326,8 @@ export class TelemetryBadge {
     this.zoomEl = this.container.querySelector('.telemetry-zoom');
     this.panEl = this.container.querySelector('.telemetry-pan');
     this.alphaNormEl = this.container.querySelector('.telemetry-alpha-norm');
+    this.liveDepthSepEl = this.container.querySelector('.telemetry-live-depth-sep');
+    this.liveDepthEl = this.container.querySelector('.telemetry-live-depth');
     this.targetEl = this.container.querySelector('.telemetry-target');
   }
 
