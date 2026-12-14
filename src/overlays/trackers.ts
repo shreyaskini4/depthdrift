@@ -4,6 +4,7 @@
  */
 import type { EngineRenderState, OverlaySettings, TrackerPoint } from '../types';
 import { tuneDepth } from '../depth/postprocess';
+import { prefersReducedMotion } from '../ui/accessibility';
 import {
   computeTrackerWorldPosition,
   getModeTrackerOpacity,
@@ -46,6 +47,50 @@ function boxesIntersect(a: BoundingBox, b: BoundingBox, padding: number = 0): bo
   );
 }
 
+function getDockHeight(): number {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
+    return 76;
+  }
+  return parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--dock-h')) || 76;
+}
+
+function isBoxInSafeZone(
+  box: BoundingBox,
+  width: number,
+  height: number,
+  dockH: number,
+  margin: number,
+  headerSafeY: number
+): boolean {
+  if (
+    box.x1 < margin ||
+    box.x2 > width - margin ||
+    box.y1 < headerSafeY ||
+    box.y2 > height - dockH - margin
+  ) {
+    return false;
+  }
+
+  // Top-left title zone (approx x < 240, y < 72)
+  const topLeftZone: BoundingBox = { x1: 0, y1: 0, x2: 240, y2: 72 };
+  if (boxesIntersect(box, topLeftZone, 4)) {
+    return false;
+  }
+
+  // Top-right thumbnails + Add button zone (approx x > width - 380, y < 88)
+  const topRightZone: BoundingBox = {
+    x1: Math.max(0, width - 380),
+    y1: 0,
+    x2: width,
+    y2: 88,
+  };
+  if (boxesIntersect(box, topRightZone, 4)) {
+    return false;
+  }
+
+  return true;
+}
+
 /**
  * Render technical HUD trackers with greedy 2D bounding-box collision avoidance.
  */
@@ -57,21 +102,31 @@ export function renderTrackers(
 ): void {
   const { trackers, width, height, time } = renderState;
   const isOnWhite = renderState.colorMode === 'ON_WHITE';
+  if (settings?.active && settings.active.TRACKERS === false) return;
   if (!trackers || trackers.length === 0) return;
 
   const lineWeight = Math.max(0.5, settings.lineWeight || 1.0);
   const density = Math.max(0.0, Math.min(1.0, settings.trackerDensity ?? 0.5));
   const maxLimit = options.maxTrackers ?? 100;
 
-  // SPARSE to DENSE: 8 trackers at 0.0, up to 80 trackers at 1.0
-  const targetCount = Math.min(
+  // Cap simultaneous labels by viewport area (phone ~6-10, 1280x720 ~16-22, 1920x1080 ~28-36)
+  const area = Math.max(1, width * height);
+  const areaMaxLabels = Math.max(6, Math.min(36, Math.round(5 + area / 62000)));
+  const maxLabels = Math.min(
     maxLimit,
-    Math.round(8 + density * 72)
+    areaMaxLabels,
+    Math.max(4, Math.round(areaMaxLabels * (0.55 + 0.45 * density)))
   );
+  const targetCount = Math.min(maxLimit, maxLabels * 2);
 
   // Stable copy sorted by prominence/intensity descending
   const sorted = [...trackers].sort((a, b) => b.intensity - a.intensity).slice(0, targetCount);
   if (sorted.length === 0) return;
+
+  const reducedMotion = prefersReducedMotion();
+  const dockH = getDockHeight();
+  const screenMargin = 12;
+  const headerSafeY = 12;
 
   ctx.save();
   // Readable 10-11px monospace typography
@@ -197,7 +252,7 @@ export function renderTrackers(
       continue;
     }
 
-    const pulse = Math.sin(time * 2.5 + p.id * 1.3);
+    const pulse = reducedMotion ? 0 : Math.sin(time * 2.5 + p.id * 1.3);
     const boxSize = 8 + currentZ * 3 + pulse * 1.0;
     const tickLen = Math.max(2.5, boxSize * 0.4);
     const baseAlpha = (0.5 + 0.4 * p.intensity) * alphaMod;
@@ -235,183 +290,187 @@ export function renderTrackers(
     });
   }
 
-  const allReticles = trackerMeta.map((m) => m.reticleBox);
+  const placedBoxes: BoundingBox[] = [];
   const placedLabels: BoundingBox[] = [];
 
   // Dogleg leader line geometric constants
   const dogX = 8;
   const dogY = 8;
   const stubLen = 10;
+  const collisionPadding = 10;
 
   for (let i = 0; i < trackerMeta.length; i++) {
     const meta = trackerMeta[i];
-    const { px, py, boxSize, tickLen, baseAlpha, line1, line2, textW, p } = meta;
+    const { px, py, boxSize, tickLen, baseAlpha, reticleBox, line1, line2, textW, p } = meta;
 
-    // Build the 4 candidate directions: top-right, bottom-right, top-left, bottom-left
-    const candidateDirs: DirectionCandidate[] = [
-      // 0: top-right
-      (() => {
-        const anchorX = px + boxSize;
-        const anchorY = py - boxSize;
-        const elbowX = anchorX + dogX;
-        const elbowY = anchorY - dogY;
-        const stubX = elbowX + stubLen;
-        const stubY = elbowY;
-        const textX = stubX + 4;
-        const textY = stubY - lineH * 0.5 - 1;
-        return {
-          dir: 'top-right' as Direction,
-          anchorX,
-          anchorY,
-          elbowX,
-          elbowY,
-          stubX,
-          stubY,
-          textX,
-          textY,
-          labelBox: {
-            x1: anchorX - 2,
-            y1: textY - 2,
-            x2: textX + textW + 4,
-            y2: textY + textH + 2,
-          },
-        };
-      })(),
+    // Skip trackers whose reticle sits inside protected UI zones or outside safe bounds
+    if (!isBoxInSafeZone(reticleBox, width, height, dockH, screenMargin, headerSafeY)) {
+      continue;
+    }
 
-      // 1: bottom-right
-      (() => {
-        const anchorX = px + boxSize;
-        const anchorY = py + boxSize;
-        const elbowX = anchorX + dogX;
-        const elbowY = anchorY + dogY;
-        const stubX = elbowX + stubLen;
-        const stubY = elbowY;
-        const textX = stubX + 4;
-        const textY = stubY - lineH * 0.5 - 1;
-        return {
-          dir: 'bottom-right' as Direction,
-          anchorX,
-          anchorY,
-          elbowX,
-          elbowY,
-          stubX,
-          stubY,
-          textX,
-          textY,
-          labelBox: {
-            x1: anchorX - 2,
-            y1: textY - 2,
-            x2: textX + textW + 4,
-            y2: textY + textH + 2,
-          },
-        };
-      })(),
+    // Skip trackers whose reticle collides with any already-placed reticle or label
+    let reticleCollides = false;
+    for (let j = 0; j < placedBoxes.length; j++) {
+      if (boxesIntersect(reticleBox, placedBoxes[j], collisionPadding)) {
+        reticleCollides = true;
+        break;
+      }
+    }
+    if (reticleCollides) {
+      continue;
+    }
 
-      // 2: top-left
-      (() => {
-        const anchorX = px - boxSize;
-        const anchorY = py - boxSize;
-        const elbowX = anchorX - dogX;
-        const elbowY = anchorY - dogY;
-        const stubX = elbowX - stubLen;
-        const stubY = elbowY;
-        const textX = stubX - 4 - textW;
-        const textY = stubY - lineH * 0.5 - 1;
-        return {
-          dir: 'top-left' as Direction,
-          anchorX,
-          anchorY,
-          elbowX,
-          elbowY,
-          stubX,
-          stubY,
-          textX,
-          textY,
-          labelBox: {
-            x1: textX - 4,
-            y1: textY - 2,
-            x2: anchorX + 2,
-            y2: textY + textH + 2,
-          },
-        };
-      })(),
-
-      // 3: bottom-left
-      (() => {
-        const anchorX = px - boxSize;
-        const anchorY = py + boxSize;
-        const elbowX = anchorX - dogX;
-        const elbowY = anchorY + dogY;
-        const stubX = elbowX - stubLen;
-        const stubY = elbowY;
-        const textX = stubX - 4 - textW;
-        const textY = stubY - lineH * 0.5 - 1;
-        return {
-          dir: 'bottom-left' as Direction,
-          anchorX,
-          anchorY,
-          elbowX,
-          elbowY,
-          stubX,
-          stubY,
-          textX,
-          textY,
-          labelBox: {
-            x1: textX - 4,
-            y1: textY - 2,
-            x2: anchorX + 2,
-            y2: textY + textH + 2,
-          },
-        };
-      })(),
-    ];
-
-    // Find the first non-colliding direction
+    // Find the first non-colliding direction if we haven't hit the viewport label cap
     let chosenCandidate: DirectionCandidate | null = null;
-    const screenMargin = 6;
 
-    for (let d = 0; d < candidateDirs.length; d++) {
-      const cand = candidateDirs[d];
-      const box = cand.labelBox;
+    if (placedLabels.length < maxLabels) {
+      // Build the 4 candidate directions: top-right, bottom-right, top-left, bottom-left
+      const candidateDirs: DirectionCandidate[] = [
+        // 0: top-right
+        (() => {
+          const anchorX = px + boxSize;
+          const anchorY = py - boxSize;
+          const elbowX = anchorX + dogX;
+          const elbowY = anchorY - dogY;
+          const stubX = elbowX + stubLen;
+          const stubY = elbowY;
+          const textX = stubX + 4;
+          const textY = stubY - lineH * 0.5 - 1;
+          return {
+            dir: 'top-right' as Direction,
+            anchorX,
+            anchorY,
+            elbowX,
+            elbowY,
+            stubX,
+            stubY,
+            textX,
+            textY,
+            labelBox: {
+              x1: anchorX - 2,
+              y1: textY - 2,
+              x2: textX + textW + 4,
+              y2: textY + textH + 2,
+            },
+          };
+        })(),
 
-      // 1. Boundary check: must stay within canvas viewport
-      if (
-        box.x1 < screenMargin ||
-        box.x2 > width - screenMargin ||
-        box.y1 < screenMargin ||
-        box.y2 > height - screenMargin
-      ) {
-        continue;
-      }
+        // 1: bottom-right
+        (() => {
+          const anchorX = px + boxSize;
+          const anchorY = py + boxSize;
+          const elbowX = anchorX + dogX;
+          const elbowY = anchorY + dogY;
+          const stubX = elbowX + stubLen;
+          const stubY = elbowY;
+          const textX = stubX + 4;
+          const textY = stubY - lineH * 0.5 - 1;
+          return {
+            dir: 'bottom-right' as Direction,
+            anchorX,
+            anchorY,
+            elbowX,
+            elbowY,
+            stubX,
+            stubY,
+            textX,
+            textY,
+            labelBox: {
+              x1: anchorX - 2,
+              y1: textY - 2,
+              x2: textX + textW + 4,
+              y2: textY + textH + 2,
+            },
+          };
+        })(),
 
-      // 2. Collision with already placed labels (6px safety margin)
-      let collidesWithLabel = false;
-      for (let j = 0; j < placedLabels.length; j++) {
-        if (boxesIntersect(box, placedLabels[j], 6)) {
-          collidesWithLabel = true;
-          break;
+        // 2: top-left
+        (() => {
+          const anchorX = px - boxSize;
+          const anchorY = py - boxSize;
+          const elbowX = anchorX - dogX;
+          const elbowY = anchorY - dogY;
+          const stubX = elbowX - stubLen;
+          const stubY = elbowY;
+          const textX = stubX - 4 - textW;
+          const textY = stubY - lineH * 0.5 - 1;
+          return {
+            dir: 'top-left' as Direction,
+            anchorX,
+            anchorY,
+            elbowX,
+            elbowY,
+            stubX,
+            stubY,
+            textX,
+            textY,
+            labelBox: {
+              x1: textX - 4,
+              y1: textY - 2,
+              x2: anchorX + 2,
+              y2: textY + textH + 2,
+            },
+          };
+        })(),
+
+        // 3: bottom-left
+        (() => {
+          const anchorX = px - boxSize;
+          const anchorY = py + boxSize;
+          const elbowX = anchorX - dogX;
+          const elbowY = anchorY + dogY;
+          const stubX = elbowX - stubLen;
+          const stubY = elbowY;
+          const textX = stubX - 4 - textW;
+          const textY = stubY - lineH * 0.5 - 1;
+          return {
+            dir: 'bottom-left' as Direction,
+            anchorX,
+            anchorY,
+            elbowX,
+            elbowY,
+            stubX,
+            stubY,
+            textX,
+            textY,
+            labelBox: {
+              x1: textX - 4,
+              y1: textY - 2,
+              x2: anchorX + 2,
+              y2: textY + textH + 2,
+            },
+          };
+        })(),
+      ];
+
+      for (let d = 0; d < candidateDirs.length; d++) {
+        const cand = candidateDirs[d];
+        const box = cand.labelBox;
+
+        // 1. Safe-zone & viewport boundary check (excludes title, top-right controls, and bottom dock)
+        if (!isBoxInSafeZone(box, width, height, dockH, screenMargin, headerSafeY)) {
+          continue;
         }
-      }
-      if (collidesWithLabel) continue;
 
-      // 3. Collision with reticles of OTHER trackers (4px safety margin)
-      let collidesWithReticle = false;
-      for (let j = 0; j < allReticles.length; j++) {
-        if (j === i) continue;
-        if (boxesIntersect(box, allReticles[j], 4)) {
-          collidesWithReticle = true;
-          break;
+        // 2. Collision with already-placed labels and reticles (10px safety padding)
+        let collides = false;
+        for (let j = 0; j < placedBoxes.length; j++) {
+          if (boxesIntersect(box, placedBoxes[j], collisionPadding)) {
+            collides = true;
+            break;
+          }
         }
-      }
-      if (collidesWithReticle) continue;
+        if (collides) continue;
 
-      // Found a clean non-colliding placement!
-      chosenCandidate = cand;
-      break;
+        // Found a clean non-colliding placement!
+        chosenCandidate = cand;
+        break;
+      }
     }
 
     if (chosenCandidate) {
-      // Register label bounding box to protect it from subsequent lower-priority trackers
+      // Register both reticle and label bounding boxes to prevent any overlap
+      placedBoxes.push(reticleBox, chosenCandidate.labelBox);
       placedLabels.push(chosenCandidate.labelBox);
 
       // Render full HUD brackets, center pip, dogleg leader line, and monospace telemetry
@@ -427,11 +486,13 @@ export function renderTrackers(
         line1,
         line2,
         lineH,
+        textW,
         isOnWhite
       );
     } else {
-      // Space is constrained or all 4 directions collide:
+      // Space is constrained, cap reached, or all 4 directions collide:
       // Collapse label and render ONLY the minimal center reticle pip
+      placedBoxes.push(reticleBox);
       renderCollapsedTracker(ctx, px, py, baseAlpha, p, isOnWhite);
     }
   }
@@ -454,6 +515,7 @@ function renderFullTracker(
   line1: string,
   line2: string,
   lineH: number,
+  textW: number,
   isOnWhite: boolean
 ): void {
   const inkBase = isOnWhite ? '20, 20, 22' : '236, 232, 225';
@@ -503,12 +565,22 @@ function renderFullTracker(
   // 4. Telemetry Text Tags (Real depth & real feature intensity metric)
   ctx.textBaseline = 'top';
 
+  // Subtle pill backing + text shadow for legibility over bright particle clusters
+  const pillAlpha = (baseAlpha * (isOnWhite ? 0.52 : 0.36)).toFixed(2);
+  ctx.fillStyle = isOnWhite ? `rgba(248, 248, 250, ${pillAlpha})` : `rgba(8, 10, 14, ${pillAlpha})`;
+  ctx.fillRect(dir.textX - 3, dir.textY - 1, textW + 6, lineH * 2 + 2);
+
+  ctx.shadowColor = isOnWhite ? 'rgba(255, 255, 255, 0.8)' : 'rgba(0, 0, 0, 0.88)';
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetX = 0;
+  ctx.shadowOffsetY = 1;
+
   // Primary tag: crisp --ink
-  ctx.fillStyle = `rgba(${inkBase}, ${(baseAlpha * 0.95).toFixed(2)})`;
+  ctx.fillStyle = `rgba(${inkBase}, ${Math.min(1, baseAlpha * 0.96).toFixed(2)})`;
   ctx.fillText(line1, dir.textX, dir.textY);
 
-  // Secondary telemetry: softer --ink
-  ctx.fillStyle = `rgba(${inkBase}, ${(baseAlpha * 0.62).toFixed(2)})`;
+  // Secondary telemetry: higher contrast for legibility over bright regions
+  ctx.fillStyle = `rgba(${inkBase}, ${Math.min(1, baseAlpha * 0.80).toFixed(2)})`;
   ctx.fillText(line2, dir.textX, dir.textY + lineH);
 
   ctx.restore();

@@ -65,11 +65,14 @@
   --font-serif: 'Noto Serif TC', Georgia, Cambria, serif;
   --font-mono: 'SF Mono', Menlo, Consolas, Monaco, monospace;
 
-  /* Safe Areas */
+  /* Safe Areas & Dynamic Dock Height */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
+  --dock-h: 76px;
+  --header-h: 64px;
+  --dock-h: 76px;
 
   /* Border Radii */
   --radius-control: 10px;
@@ -140,8 +143,7 @@ body {
 
 #app {
   position: relative;
-  width: 100vw;
-  height: 100vh;
+  width: 100%;
   height: 100dvh;
   margin: 0;
   padding: 0;
@@ -260,6 +262,7 @@ body {
 .ui-layer .dock,
 .ui-layer .dock-wrapper,
 .ui-layer .popover,
+.ui-layer .modes-popover,
 .ui-layer .overlays-popover,
 .ui-layer .looks-popover,
 .ui-layer .audio-popover,
@@ -1115,8 +1118,10 @@ textarea:focus-visible,
   width: 100%;
   position: relative;
   display: flex;
-  justify-content: center;
+  justify-content: space-between;
   align-items: flex-end;
+  gap: var(--space-3);
+  min-width: 0;
 }
 
 /* 3.1 Bottom-Centre Dock */
@@ -1125,10 +1130,12 @@ textarea:focus-visible,
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  max-width: calc(100vw - var(--space-5));
-  margin: 0 auto;
+  align-items: flex-start;
+  justify-content: flex-end;
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0;
 }
 
 /* Drift Control Strip (compact strip above dock) */
@@ -1282,6 +1289,7 @@ textarea:focus-visible,
   -ms-overflow-style: none;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x;
+  min-width: 0;
   max-width: 100%;
   padding: 2px var(--space-2);
 }
@@ -1305,7 +1313,131 @@ textarea:focus-visible,
   border-radius: var(--radius-dock);
   padding: var(--space-1);
   gap: 2px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.modes-segmented-control::-webkit-scrollbar {
+  display: none;
+}
+
+.dock-middle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
   flex-shrink: 0;
+}
+
+.dock-mode-btn {
+  display: none;
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+  align-items: center;
+  gap: var(--space-2);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.dock-mode-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+
+.dock-mode-btn.popover-open {
+  background: var(--surface-active);
+  border-color: var(--line-strong);
+}
+
+.dock-mode-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-dim);
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+
+.dock-mode-btn.popover-open .dock-mode-chevron {
+  transform: rotate(180deg);
+}
+
+.modes-popover {
+  position: absolute;
+  bottom: calc(100% + var(--space-3));
+  left: 0;
+  transform: translateY(6px);
+  opacity: 0;
+  pointer-events: none;
+  visibility: hidden;
+  z-index: var(--z-popover);
+  padding: var(--space-3);
+  border-radius: var(--radius-dock);
+  background: var(--surface-raised);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-popover);
+  min-width: 220px;
+  transition: opacity 160ms ease-out, transform 160ms ease-out, visibility 160ms ease-out;
+}
+
+.modes-popover.is-open {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  visibility: visible !important;
+  transform: translateY(0) !important;
+  z-index: var(--z-popover) !important;
+}
+
+.modes-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.popover-mode-pill {
+  min-height: 40px;
+  width: 100%;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-control);
+  background: transparent;
+  border: 1px solid transparent;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-dim);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.popover-mode-pill:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.popover-mode-pill.active {
+  background: var(--ink);
+  color: var(--bg);
+  font-weight: 600;
+  border-color: var(--ink);
+}
+
+.popover-mode-key {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0.65;
 }
 
 .mode-pill {
@@ -1893,9 +2025,8 @@ textarea:focus-visible,
 
 /* 3.3 Bottom-Right Floating Group (Zoom & Actions) */
 .bottom-right-floating-wrapper {
-  position: absolute;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  flex-shrink: 0;
   pointer-events: none;
 }
 
@@ -3519,29 +3650,92 @@ input:checked + .slider-switch::before {
   }
 }
 
-/* Intermediate breakpoint: stack floating group above dock when narrow (<=900px) */
-@media (max-width: 900px) {
+/* Width-based responsive breakpoints for unified bottom bar */
+@media (max-width: 1500px) {
+  .dock-overlays-text {
+    display: none;
+  }
+
+  .dock-overlays-btn,
+  .dock-looks-btn,
+  .dock-audio-btn {
+    position: relative;
+    width: 40px;
+    min-width: 40px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+  }
+
+  .dock-overlays-dot,
+  .dock-audio-dot {
+    position: absolute;
+    top: 7px;
+    right: 7px;
+  }
+}
+
+@media (max-width: 1320px) {
+  .modes-segmented-control {
+    display: none;
+  }
+
+  .dock-mode-btn {
+    display: inline-flex;
+  }
+}
+
+/* Two-row wrap below 800px so nothing overflows or clips */
+@media (max-width: 800px) {
   .floating-controls-inner {
-    flex-direction: column;
+    flex-wrap: wrap;
+    justify-content: center;
     align-items: center;
     gap: var(--space-2);
   }
 
   .bottom-right-floating-wrapper {
-    position: static;
-    align-self: flex-end;
-    margin-right: 0;
-  }
-
-  .dock-wrapper {
-    width: 100%;
+    flex: 0 0 auto;
     max-width: 100%;
   }
 
-  .bottom-dock {
-    width: 100%;
+  .floating-actions-dock {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
 
+  .floating-actions-dock::-webkit-scrollbar {
+    display: none;
+  }
+
+  .dock-wrapper {
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
+    align-items: center;
+  }
+
+  .bottom-dock {
+    max-width: 100%;
+  }
+
+  @media (max-width: 480px) {
+    .dock-scroll-viewport {
+      flex-wrap: wrap;
+      justify-content: center;
+      row-gap: 6px;
+    }
+
+    .drift-strip {
+      flex-wrap: wrap;
+      justify-content: center;
+      row-gap: 6px;
+      padding: 6px 10px;
+    }
+  }
+
+  .modes-popover,
   .overlays-popover,
   .looks-popover,
   .audio-popover,
@@ -3552,11 +3746,12 @@ input:checked + .slider-switch::before {
     max-width: calc(100vw - var(--space-6));
   }
 
+  .modes-popover.is-open,
   .overlays-popover.is-open,
   .looks-popover.is-open,
   .audio-popover.is-open,
   .export-popover.is-open {
-    transform: translateX(-50%) translateY(0);
+    transform: translateX(-50%) translateY(0) !important;
   }
 }
 
@@ -3693,6 +3888,7 @@ body.chrome-hidden .app-footer {
   transform: translateY(24px) !important;
 }
 
+body.chrome-hidden .modes-popover.is-open,
 body.chrome-hidden .overlays-popover.is-open,
 body.chrome-hidden .looks-popover.is-open,
 body.chrome-hidden .audio-popover.is-open,
@@ -5764,7 +5960,7 @@ body.chrome-hidden .telemetry-badge {
 .perf-indicator-root {
   position: fixed;
   right: max(var(--space-4), var(--safe-right));
-  bottom: calc(max(var(--space-4), var(--safe-bottom)) + 64px);
+  bottom: calc(max(var(--space-4), var(--safe-bottom)) + var(--dock-h, 76px) + 12px);
   z-index: var(--z-chrome);
   display: flex;
   flex-direction: column;
@@ -5947,7 +6143,7 @@ body.chrome-hidden .perf-indicator-root {
 
 @media (max-width: 720px) {
   .perf-indicator-root {
-    top: calc(var(--safe-top) + 112px);
+    top: calc(var(--safe-top) + 124px);
     bottom: auto;
   }
 }

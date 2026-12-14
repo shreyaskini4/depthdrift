@@ -4,6 +4,7 @@
  * camera-projected image crop marks, and aerospace blueprint telemetry.
  */
 import type { EngineRenderState, OverlaySettings } from '../types';
+import { getSafeAreaInsets } from '../utils/safeArea';
 import { projectWorldToScreen, type ProjectResult } from './trackerDisplacement';
 
 /**
@@ -212,34 +213,37 @@ export function renderMarks(
   ctx.fillStyle = `rgba(${inkBase}, 0.42)`;
 
   const margin = Math.max(16, Math.min(28, Math.min(width, height) * 0.035));
+  const insets = getSafeAreaInsets(height);
+  const topY = Math.max(margin, insets.top + 8);
+  const bottomY = Math.min(height - margin, height - insets.bottom - 8);
   const arm = 14;
 
   // 1. Viewport Framing Corners (4 L-Brackets)
   ctx.beginPath();
   // Top-Left
-  ctx.moveTo(margin, margin + arm);
-  ctx.lineTo(margin, margin);
-  ctx.lineTo(margin + arm, margin);
+  ctx.moveTo(margin, topY + arm);
+  ctx.lineTo(margin, topY);
+  ctx.lineTo(margin + arm, topY);
 
   // Top-Right
-  ctx.moveTo(width - margin - arm, margin);
-  ctx.lineTo(width - margin, margin);
-  ctx.lineTo(width - margin, margin + arm);
+  ctx.moveTo(width - margin - arm, topY);
+  ctx.lineTo(width - margin, topY);
+  ctx.lineTo(width - margin, topY + arm);
 
   // Bottom-Left
-  ctx.moveTo(margin, height - margin - arm);
-  ctx.lineTo(margin, height - margin);
-  ctx.lineTo(margin + arm, height - margin);
+  ctx.moveTo(margin, bottomY - arm);
+  ctx.lineTo(margin, bottomY);
+  ctx.lineTo(margin + arm, bottomY);
 
   // Bottom-Right
-  ctx.moveTo(width - margin - arm, height - margin);
-  ctx.lineTo(width - margin, height - margin);
-  ctx.lineTo(width - margin, height - margin - arm);
+  ctx.moveTo(width - margin - arm, bottomY);
+  ctx.lineTo(width - margin, bottomY);
+  ctx.lineTo(width - margin, bottomY - arm);
   ctx.stroke();
 
   // 2. Center Reticle & Registration Cross
   const cx = width * 0.5;
-  const cy = height * 0.5;
+  const cy = (topY + bottomY) * 0.5;
   const centerGap = 5;
   const crossLen = 12;
 
@@ -265,10 +269,11 @@ export function renderMarks(
   ctx.stroke();
 
   // 3. Grid / Rule of Thirds Registration Crosses (+)
+  const safeH = Math.max(1, bottomY - topY);
   const oneThirdX = width * 0.333;
   const twoThirdsX = width * 0.667;
-  const oneThirdY = height * 0.333;
-  const twoThirdsY = height * 0.667;
+  const oneThirdY = topY + safeH * 0.333;
+  const twoThirdsY = topY + safeH * 0.667;
   const regArm = 3.5;
 
   ctx.strokeStyle = `rgba(${inkBase}, 0.20)`;
@@ -297,11 +302,11 @@ export function renderMarks(
     const isMajor = (x - margin) % 120 < tickSpacing;
     const tLen = isMajor ? 5 : 2.5;
     // Top border ticks
-    ctx.moveTo(x, margin);
-    ctx.lineTo(x, margin + tLen);
+    ctx.moveTo(x, topY);
+    ctx.lineTo(x, topY + tLen);
     // Bottom border ticks
-    ctx.moveTo(x, height - margin);
-    ctx.lineTo(x, height - margin - tLen);
+    ctx.moveTo(x, bottomY);
+    ctx.lineTo(x, bottomY - tLen);
   }
   ctx.stroke();
 

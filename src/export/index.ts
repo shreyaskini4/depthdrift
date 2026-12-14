@@ -12,13 +12,21 @@ export {
 } from './exportSnapshot';
 
 export {
+  buildDepthExportFilename,
   estimatePlySizeMB,
   exportDepthMapPng,
   exportPointCloudPly,
   exportScaledSnapshot,
+  normalizeDepthMinMax,
+  prepareDepthForExport,
   triggerBlobDownload,
+  type DepthBitDepth,
+  type DepthExportResolution,
+  type DepthMapExportOptions,
   type ScaledSnapshotOptions,
 } from './exportStills';
+
+export { encodeGrayscale16Png } from './png16';
 
 export {
   VideoRecorder,

@@ -18,13 +18,15 @@ import {
   isWebCodecsSupported,
   resolveAspectRatio,
   runOfflineExport,
+  type DepthBitDepth,
+  type DepthExportResolution,
   type ExportAspect,
   type ExportFormat,
   type ExportFps,
   type ExportProgressInfo,
   type ExportResolution,
 } from '@/export';
-import type { ColorMode, ParticleEngine } from '@/types';
+import type { ColorMode, DepthResult, ImageItem, ParticleEngine } from '@/types';
 import { ICONS } from './icons';
 import type { LiveSourceKind } from './liveSourcePanel';
 
@@ -34,6 +36,7 @@ export interface ExportPanelOptions {
   getColorMode: () => ColorMode;
   getAudioState?: () => AudioEngineState;
   getLiveSourceKind?: () => LiveSourceKind | null;
+  getCurrentImage?: () => ImageItem | undefined;
   onToggleRecordVideo: () => void;
   onShowToast: (message: string) => void;
   onToggleChange?: (isOpen: boolean) => void;
@@ -84,6 +87,9 @@ export class ExportPanel {
   private aspect: ExportAspect = 'current';
   private fps: ExportFps = 30;
   private durationSec = 6;
+  private depthResolution: DepthExportResolution = 'original';
+  private depthBitDepth: DepthBitDepth = 8;
+  private depthInvert = false;
 
   private isExporting = false;
   private isBusyStill = false;
@@ -286,13 +292,52 @@ export class ExportPanel {
     }
   }
 
+  private resolveDepthContext(): {
+    depth: DepthResult | null;
+    isDepthReady: boolean;
+    isProcessing: boolean;
+    fileName?: string;
+    originalWidth?: number;
+    originalHeight?: number;
+  } {
+    const engine = this.options.getEngine();
+    const currentImage = this.options.getCurrentImage?.();
+    const isProcessing = currentImage
+      ? currentImage.status === 'pending' || currentImage.status === 'processing'
+      : false;
+    const rawDepth = !isProcessing ? (currentImage?.depthResult ?? null) : null;
+    const fallbackDepth = !isProcessing && !rawDepth ? (engine.getTunedDepth?.() ?? null) : null;
+    const depth = rawDepth ?? fallbackDepth;
+    const isDepthReady = Boolean(depth && depth.width > 0 && depth.height > 0);
+    return {
+      depth,
+      isDepthReady,
+      isProcessing,
+      fileName: currentImage?.fileName,
+      originalWidth: currentImage?.imageBitmap?.width,
+      originalHeight: currentImage?.imageBitmap?.height,
+    };
+  }
+
   private async handleDepthExport(): Promise<void> {
     if (this.isExporting || this.isBusyStill) return;
+    const ctx = this.resolveDepthContext();
+    if (!ctx.isDepthReady || !ctx.depth) {
+      this.options.onShowToast('Depth estimation is not ready yet');
+      return;
+    }
     this.isBusyStill = true;
     this.render();
     try {
-      const depth = this.options.getEngine().getTunedDepth?.() ?? null;
-      const filename = await exportDepthMapPng(depth);
+      const filename = await exportDepthMapPng({
+        depth: ctx.depth,
+        fileName: ctx.fileName,
+        targetWidth: ctx.originalWidth,
+        targetHeight: ctx.originalHeight,
+        resolutionMode: this.depthResolution,
+        bitDepth: this.depthBitDepth,
+        invert: this.depthInvert,
+      });
       this.options.onShowToast(`Saved ${filename}`);
     } catch (err) {
       console.error('[Drift ExportPanel] Depth export failed:', err);
@@ -332,7 +377,22 @@ export class ExportPanel {
     const controlsDisabled = this.isExporting || isLiveMode;
     const pointCount = engine.getSettings().particleCount;
     const plyMb = estimatePlySizeMB(pointCount).toFixed(1);
-    const hasDepth = Boolean(engine.getTunedDepth?.());
+    const depthCtx = this.resolveDepthContext();
+    const hasDepth = depthCtx.isDepthReady;
+    const depthTargetW =
+      this.depthResolution === 'original' && depthCtx.originalWidth
+        ? depthCtx.originalWidth
+        : depthCtx.depth?.width ?? 0;
+    const depthTargetH =
+      this.depthResolution === 'original' && depthCtx.originalHeight
+        ? depthCtx.originalHeight
+        : depthCtx.depth?.height ?? 0;
+    const depthMetaText = depthCtx.isProcessing
+      ? 'Estimating…'
+      : hasDepth
+        ? `${depthTargetW}×${depthTargetH} · ${this.depthBitDepth}-bit`
+        : 'Unavailable';
+    const depthOptionDisabled = this.isExporting || this.isBusyStill || !hasDepth;
 
     const exportBtnLabel =
       this.format === 'gif'
@@ -520,14 +580,60 @@ export class ExportPanel {
           </div>
         </div>
 
+        <div class="export-stills-row">
+          <span class="export-stills-name">Depth map</span>
+          <div class="export-pill-group" role="group" aria-label="Depth map options">
+            <button
+              type="button"
+              class="export-pill-btn export-depth-res-btn ${this.depthResolution === 'original' ? 'active' : ''}"
+              data-depth-res="original"
+              aria-pressed="${this.depthResolution === 'original'}"
+              ${depthOptionDisabled ? 'disabled' : ''}
+              title="Resample depth to original image dimensions"
+            >Original</button>
+            <button
+              type="button"
+              class="export-pill-btn export-depth-res-btn ${this.depthResolution === 'native' ? 'active' : ''}"
+              data-depth-res="native"
+              aria-pressed="${this.depthResolution === 'native'}"
+              ${depthOptionDisabled ? 'disabled' : ''}
+              title="Native model output resolution"
+            >Native</button>
+            <button
+              type="button"
+              class="export-pill-btn export-depth-bit-btn ${this.depthBitDepth === 8 ? 'active' : ''}"
+              data-depth-bit="8"
+              aria-pressed="${this.depthBitDepth === 8}"
+              ${depthOptionDisabled ? 'disabled' : ''}
+              title="8-bit grayscale PNG"
+            >8-bit</button>
+            <button
+              type="button"
+              class="export-pill-btn export-depth-bit-btn ${this.depthBitDepth === 16 ? 'active' : ''}"
+              data-depth-bit="16"
+              aria-pressed="${this.depthBitDepth === 16}"
+              ${depthOptionDisabled ? 'disabled' : ''}
+              title="16-bit grayscale PNG"
+            >16-bit</button>
+            <button
+              type="button"
+              class="export-pill-btn export-depth-invert-btn ${this.depthInvert ? 'active' : ''}"
+              aria-pressed="${this.depthInvert}"
+              ${depthOptionDisabled ? 'disabled' : ''}
+              title="Invert depth (default: white = near; inverted: white = far)"
+            >Invert</button>
+          </div>
+        </div>
+
         <div class="export-stills-actions">
           <button
             type="button"
             class="export-secondary-btn export-depth-btn"
-            ${this.isExporting || this.isBusyStill || !hasDepth ? 'disabled' : ''}
-            title="${hasDepth ? 'Export tuned grayscale depth map PNG' : 'Load an image first'}"
+            ${depthOptionDisabled ? 'disabled' : ''}
+            title="${hasDepth ? 'Export grayscale depth map PNG (white = near by default)' : depthCtx.isProcessing ? 'Waiting for depth estimation to finish' : 'Load an image first'}"
           >
             <span>Depth map PNG</span>
+            <span class="export-ply-meta">${depthMetaText}</span>
           </button>
           <button
             type="button"
@@ -619,6 +725,31 @@ export class ExportPanel {
           void this.handleScaledSnapshot(scale);
         }
       });
+    });
+
+    this.el.querySelectorAll<HTMLButtonElement>('.export-depth-res-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const res = btn.dataset.depthRes as DepthExportResolution | undefined;
+        if (res === 'original' || res === 'native') {
+          this.depthResolution = res;
+          this.render();
+        }
+      });
+    });
+
+    this.el.querySelectorAll<HTMLButtonElement>('.export-depth-bit-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const bit = Number(btn.dataset.depthBit) as DepthBitDepth;
+        if (bit === 8 || bit === 16) {
+          this.depthBitDepth = bit;
+          this.render();
+        }
+      });
+    });
+
+    this.el.querySelector('.export-depth-invert-btn')?.addEventListener('click', () => {
+      this.depthInvert = !this.depthInvert;
+      this.render();
     });
 
     this.el.querySelector('.export-depth-btn')?.addEventListener('click', () => {

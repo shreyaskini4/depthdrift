@@ -11,6 +11,7 @@
 
 import type { DepthResult } from '@/types';
 import { computeDepthStats } from '@/depth';
+import { exportDepthMapPng, normalizeDepthMinMax } from '@/export';
 import { createFocusTrap, type FocusTrap } from './accessibility';
 import { ICONS } from './icons';
 
@@ -102,16 +103,13 @@ export class DepthDebugModal {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const normalized = normalizeDepthMinMax(data, invert);
     const imgData = ctx.createImageData(width, height);
     const rgba = imgData.data;
     const totalPixels = width * height;
 
     for (let i = 0; i < totalPixels; i++) {
-      let val = data[i];
-      if (invert) {
-        val = 1.0 - val;
-      }
-      const byteVal = Math.max(0, Math.min(255, Math.round(val * 255)));
+      const byteVal = Math.max(0, Math.min(255, Math.round(normalized[i] * 255)));
       const idx = i * 4;
       rgba[idx] = byteVal;
       rgba[idx + 1] = byteVal;
@@ -122,19 +120,27 @@ export class DepthDebugModal {
     ctx.putImageData(imgData, 0, 0);
   }
 
-  private downloadDepthPng(): void {
-    if (!this.activeDepthResult) return;
-
-    const tempCanvas = document.createElement('canvas');
-    this.renderDepthToCanvas(tempCanvas, this.activeDepthResult, this.isInverted);
-
-    const baseName = this.activeFileName
-      ? this.activeFileName.replace(/\.[^/.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_')
-      : 'image';
-    const link = document.createElement('a');
-    link.download = `drift-depth-${baseName}-${Date.now()}.png`;
-    link.href = tempCanvas.toDataURL('image/png');
-    link.click();
+  private async downloadDepthPng(): Promise<void> {
+    if (!this.activeDepthResult || this.activeDepthResult.width <= 0 || this.activeDepthResult.height <= 0) {
+      return;
+    }
+    const saveBtn = this.container.querySelector<HTMLButtonElement>('#btn-save-depth-png');
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const fileName =
+        this.activeFileName && this.activeFileName !== 'Current Image'
+          ? this.activeFileName
+          : undefined;
+      await exportDepthMapPng({
+        depth: this.activeDepthResult,
+        fileName,
+        resolutionMode: 'native',
+        bitDepth: 8,
+        invert: this.isInverted,
+      });
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
   }
 
   public render(): void {
@@ -195,7 +201,7 @@ export class DepthDebugModal {
             </label>
 
             <div class="depth-actions-group">
-              <button type="button" id="btn-save-depth-png" class="btn-depth-action" title="Save Depth Map as PNG">
+              <button type="button" id="btn-save-depth-png" class="btn-depth-action" title="Save Depth Map as PNG" ${depth.width <= 0 || depth.height <= 0 ? 'disabled' : ''}>
                 ${ICONS.sparkles}
                 <span>Export PNG</span>
               </button>
@@ -235,7 +241,7 @@ export class DepthDebugModal {
       // Save PNG listener
       const saveBtn = this.container.querySelector('#btn-save-depth-png');
       saveBtn?.addEventListener('click', () => {
-        this.downloadDepthPng();
+        void this.downloadDepthPng();
       });
 
       // Done button

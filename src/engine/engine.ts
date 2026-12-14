@@ -32,6 +32,7 @@ import type {
 } from '../types';
 import { FPSRegulator } from './fpsRegulator';
 import { refineDepth, tuneDepth } from '../depth/postprocess';
+import { getSafeAreaInsets } from '../utils/safeArea';
 import {
   type BaseTracker,
   createDefaultParticles,
@@ -495,17 +496,40 @@ export class ThreeParticleEngine implements ParticleEngine {
     return Math.max(1, Math.min(Math.max(dpr, ss), cap));
   }
 
-  private fitCamera(aspect?: number): void {
+  private fitCamera(aspect?: number, ignoreSafeArea: boolean = false): void {
     if (aspect !== undefined) {
       this.imageAspect = aspect;
     }
     if (!this.camera) return;
     const t = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
     const viewAspect = this.width / Math.max(1, this.height);
-    const fill = 0.82; // leaves room for the dock
-    const distH = 0.5 / (t * fill);
+    const fill = 0.82;
+
+    if (ignoreSafeArea) {
+      this.camera.clearViewOffset();
+      const distH = 0.5 / (t * fill);
+      const distW = (0.5 * this.imageAspect) / (t * viewAspect * fill);
+      this.baseCamZ = Math.max(distH, distW);
+      this.updateCamera(0.016, (performance.now() - this.startMs) / 1000, 0);
+      return;
+    }
+
+    const insets = getSafeAreaInsets(this.height);
+    const safeH = Math.max(120, this.height - insets.top - insets.bottom);
+    const safeHeightRatio = safeH / Math.max(1, this.height);
+
+    const distH = 0.5 / (t * fill * safeHeightRatio);
     const distW = (0.5 * this.imageAspect) / (t * viewAspect * fill);
     this.baseCamZ = Math.max(distH, distW);
+
+    // Vertically center the subject within [insets.top, height - insets.bottom]
+    const offsetY = (insets.bottom - insets.top) * 0.5;
+    if (Math.abs(offsetY) > 0.5) {
+      this.camera.setViewOffset(this.width, this.height, 0, offsetY, this.width, this.height);
+    } else {
+      this.camera.clearViewOffset();
+    }
+
     this.updateCamera(0.016, (performance.now() - this.startMs) / 1000, 0);
   }
 
@@ -2040,6 +2064,7 @@ export class ThreeParticleEngine implements ParticleEngine {
     const prevCamPos = this.camera.position.clone();
     const prevCamQuat = this.camera.quaternion.clone();
     const prevCamZoom = this.camera.zoom;
+    const prevViewOffset = this.camera.view ? { ...this.camera.view } : null;
     const prevDrawStart = this.geometry.drawRange.start;
     const prevDrawCount = this.geometry.drawRange.count;
     const prevPixelRatio = this.material.uniforms.uPixelRatio.value;
@@ -2064,7 +2089,7 @@ export class ThreeParticleEngine implements ParticleEngine {
       this.renderer.setSize(width, height, false);
 
       this.camera.aspect = opts.aspect ?? width / Math.max(1, height);
-      this.fitCamera();
+      this.fitCamera(undefined, true);
 
       // Full particle count (bypass FPS regulator)
       const drawCount = Math.max(1, Math.min(this.currentDataCount, this.settings.particleCount));
@@ -2142,6 +2167,18 @@ export class ThreeParticleEngine implements ParticleEngine {
       this.camera.position.copy(prevCamPos);
       this.camera.quaternion.copy(prevCamQuat);
       this.camera.zoom = prevCamZoom;
+      if (prevViewOffset && prevViewOffset.enabled) {
+        this.camera.setViewOffset(
+          prevViewOffset.fullWidth,
+          prevViewOffset.fullHeight,
+          prevViewOffset.offsetX,
+          prevViewOffset.offsetY,
+          prevViewOffset.width,
+          prevViewOffset.height
+        );
+      } else {
+        this.camera.clearViewOffset();
+      }
       this.camera.updateProjectionMatrix();
       this.camera.updateMatrixWorld();
 

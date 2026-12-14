@@ -224,6 +224,7 @@ export class UIManager {
       getEngine: this.callbacks.getEngine,
       getOverlayCanvas: this.callbacks.getOverlayCanvas,
       getLiveSourceKind: () => (this.liveSourcePanel?.isActive() ? this.liveSourcePanel.getKind() : null),
+      getCurrentImage: () => this.getCurrentImage(),
       onPopoverToggle: (isOpen) => {
         if (isOpen) {
           this.revealChrome();
@@ -386,6 +387,7 @@ export class UIManager {
 
   public isAnyOverlayOrModalOpen(): boolean {
     if (this.topBar.getIsAddMenuOpen?.()) return true;
+    if (this.floatingControls.getIsModesPopoverOpen?.()) return true;
     if (this.floatingControls.getIsOverlaysPopoverOpen?.()) return true;
     if (this.floatingControls.getIsLooksPopoverOpen?.()) return true;
     if (this.floatingControls.getIsAudioPopoverOpen?.()) return true;
@@ -718,6 +720,10 @@ export class UIManager {
       this.reframeModal.cancel();
       closedAny = true;
     }
+    if (this.floatingControls.getIsModesPopoverOpen()) {
+      this.floatingControls.closeModesPopover(true);
+      closedAny = true;
+    }
     if (this.floatingControls.getIsOverlaysPopoverOpen()) {
       this.floatingControls.closeOverlaysPopover(true);
       closedAny = true;
@@ -892,6 +898,7 @@ export class UIManager {
     this.titleScreen.setHasExistingImages(images.length > 0);
     this.topBar.update(images, currentIndex, this.state.isLoading, this.state.loadingMessage);
     this.presetsBar.setVisible(images.length > 0 || this.liveSourcePanel.isActive());
+    this.floatingControls.syncDepthState();
     this.onboardingTour?.refreshPosition();
   }
 

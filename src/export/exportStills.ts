@@ -2,8 +2,10 @@
  * Drift - Stills, Depth Map PNG, and Binary PLY Point Cloud Exporters
  */
 
+import { resampleDepthBilinear } from '../depth/postprocess';
 import type { ColorMode, DepthResult, ParticleEngine } from '../types';
 import { getBackgroundColor, getExportTimestamp } from './exportSnapshot';
+import { encodeGrayscale16Png } from './png16';
 
 export function triggerBlobDownload(blob: Blob, filename: string): void {
   const blobUrl = URL.createObjectURL(blob);
@@ -89,28 +91,157 @@ export async function exportScaledSnapshot(options: ScaledSnapshotOptions): Prom
   return filename;
 }
 
+export type DepthBitDepth = 8 | 16;
+export type DepthExportResolution = 'original' | 'native';
+
+export interface DepthMapExportOptions {
+  depth: DepthResult | null;
+  fileName?: string;
+  targetWidth?: number;
+  targetHeight?: number;
+  resolutionMode?: DepthExportResolution;
+  bitDepth?: DepthBitDepth;
+  invert?: boolean;
+}
+
 /**
- * Exports the tuned depth map from engine.getTunedDepth() as a grayscale PNG.
+ * Builds a sanitized `<image-name>_depth.png` filename, falling back to `drift_depth.png`.
  */
-export async function exportDepthMapPng(depth: DepthResult | null): Promise<string> {
+export function buildDepthExportFilename(fileName?: string): string {
+  const leaf = fileName ? fileName.split(/[\\/]/).pop() ?? '' : '';
+  const withoutExt = leaf.replace(/\.[^/.]+$/, '');
+  const sanitized = withoutExt
+    .replace(/[^a-zA-Z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const base = sanitized.length > 0 ? sanitized : 'drift';
+  return `${base}_depth.png`;
+}
+
+/**
+ * Min-max normalizes raw depth values into [0.0, 1.0] where 1.0 = near (white).
+ * Guards against flat depth maps (max === min) and non-finite values.
+ */
+export function normalizeDepthMinMax(data: Float32Array, invert = false): Float32Array {
+  const len = data.length;
+  const out = new Float32Array(len);
+
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < len; i++) {
+    const v = data[i];
+    if (Number.isFinite(v)) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+  }
+
+  if (!Number.isFinite(min) || !Number.isFinite(max)) {
+    return out;
+  }
+
+  const range = max - min;
+  if (range <= 0) {
+    if (invert) {
+      out.fill(1);
+    }
+    return out;
+  }
+
+  const invRange = 1 / range;
+  for (let i = 0; i < len; i++) {
+    const v = data[i];
+    let norm = Number.isFinite(v) ? (v - min) * invRange : 0;
+    if (norm < 0) norm = 0;
+    else if (norm > 1) norm = 1;
+    out[i] = invert ? 1 - norm : norm;
+  }
+
+  return out;
+}
+
+/**
+ * Normalizes raw depth and optionally resamples to target dimensions with bilinear interpolation.
+ */
+export function prepareDepthForExport(options: {
+  depth: DepthResult;
+  targetWidth?: number;
+  targetHeight?: number;
+  resolutionMode?: DepthExportResolution;
+  invert?: boolean;
+}): { width: number; height: number; data: Float32Array } {
+  const { depth, targetWidth, targetHeight, resolutionMode = 'original', invert = false } = options;
+  if (depth.width <= 0 || depth.height <= 0 || depth.data.length < depth.width * depth.height) {
+    throw new Error('[Drift Export] Invalid depth map dimensions.');
+  }
+
+  const normalized = normalizeDepthMinMax(depth.data, invert);
+  const useOriginalSize =
+    resolutionMode === 'original' &&
+    typeof targetWidth === 'number' &&
+    typeof targetHeight === 'number' &&
+    targetWidth > 0 &&
+    targetHeight > 0;
+
+  const outWidth = useOriginalSize ? Math.round(targetWidth) : depth.width;
+  const outHeight = useOriginalSize ? Math.round(targetHeight) : depth.height;
+
+  const resampled =
+    outWidth !== depth.width || outHeight !== depth.height
+      ? resampleDepthBilinear(normalized, depth.width, depth.height, outWidth, outHeight)
+      : normalized;
+
+  return { width: outWidth, height: outHeight, data: resampled };
+}
+
+/**
+ * Exports a depth map as an 8-bit or 16-bit grayscale PNG (`white = near` by default).
+ * Uses an offscreen 2D canvas + ImageData for 8-bit, and direct PNG encoding for 16-bit.
+ */
+export async function exportDepthMapPng(options: DepthMapExportOptions): Promise<string> {
+  const {
+    depth,
+    fileName,
+    targetWidth,
+    targetHeight,
+    resolutionMode = 'original',
+    bitDepth = 8,
+    invert = false,
+  } = options;
+
   if (!depth || depth.width <= 0 || depth.height <= 0) {
     throw new Error('[Drift Export] No depth map is currently available.');
   }
 
-  const { width, height, data } = depth;
+  const prepared = prepareDepthForExport({
+    depth,
+    targetWidth,
+    targetHeight,
+    resolutionMode,
+    invert,
+  });
+
+  const exportName = buildDepthExportFilename(fileName);
+
+  if (bitDepth === 16) {
+    const pngBytes = await encodeGrayscale16Png(prepared.data, prepared.width, prepared.height);
+    const blob = new Blob([pngBytes as Uint8Array<ArrayBuffer>], { type: 'image/png' });
+    triggerBlobDownload(blob, exportName);
+    return exportName;
+  }
+
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = prepared.width;
+  canvas.height = prepared.height;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('[Drift Export] Could not obtain 2D context for depth map export.');
   }
 
-  const imgData = ctx.createImageData(width, height);
+  const imgData = ctx.createImageData(prepared.width, prepared.height);
   const pixels = imgData.data;
-  const len = width * height;
+  const len = prepared.width * prepared.height;
   for (let i = 0; i < len; i++) {
-    const val = Number.isFinite(data[i]) ? Math.max(0, Math.min(1, data[i])) : 0;
+    const val = Number.isFinite(prepared.data[i]) ? Math.max(0, Math.min(1, prepared.data[i])) : 0;
     const gray = Math.round(val * 255);
     const o = i * 4;
     pixels[o] = gray;
@@ -121,9 +252,8 @@ export async function exportDepthMapPng(depth: DepthResult | null): Promise<stri
   ctx.putImageData(imgData, 0, 0);
 
   const blob = await canvasToPngBlob(canvas);
-  const filename = `drift-depth-${getExportTimestamp()}.png`;
-  triggerBlobDownload(blob, filename);
-  return filename;
+  triggerBlobDownload(blob, exportName);
+  return exportName;
 }
 
 /**

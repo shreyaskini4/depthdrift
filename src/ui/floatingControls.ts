@@ -22,6 +22,7 @@ import type {
   AudioMappings,
   AudioSourceType,
   ColorMode,
+  ImageItem,
   Look,
   ModeName,
   OverlayName,
@@ -61,6 +62,7 @@ export interface FloatingControlsOptions {
   getEngine?: () => ParticleEngine;
   getOverlayCanvas?: () => HTMLCanvasElement;
   getLiveSourceKind?: () => LiveSourceKind | null;
+  getCurrentImage?: () => ImageItem | undefined;
 }
 
 const MODES: { name: ModeName; label: string; shortcut: string }[] = [
@@ -115,6 +117,7 @@ export class FloatingControls {
   private isHandToolActive: boolean = false;
   private recordingDurationText: string = '00:00';
   private isOverlaysPopoverOpen: boolean = false;
+  private isModesPopoverOpen: boolean = false;
 
   private currentDrift = {
     pos: 0.65,
@@ -160,6 +163,7 @@ export class FloatingControls {
     window.addEventListener('resize', this.updateScrollMask);
 
     this.setupResizeObserver();
+    this.updateDockHeightVar();
   }
 
   private isAnyOverlayActive(): boolean {
@@ -179,8 +183,20 @@ export class FloatingControls {
       if (driftStrip) {
         this.resizeObserver.observe(driftStrip);
       }
+      this.resizeObserver.observe(this.container);
+      const inner = this.container.querySelector('.floating-controls-inner');
+      if (inner) {
+        this.resizeObserver.observe(inner);
+      }
     }
   }
+
+  private updateDockHeightVar = (): void => {
+    const height = this.container.getBoundingClientRect().height;
+    if (height > 0) {
+      document.documentElement.style.setProperty('--dock-h', `${Math.ceil(height)}px`);
+    }
+  };
 
   private updateScrollMask = (): void => {
     const viewport = this.container.querySelector<HTMLElement>('.dock-scroll-viewport');
@@ -193,10 +209,22 @@ export class FloatingControls {
       const isDriftOverflowing = driftStrip.scrollWidth > driftStrip.clientWidth + 2;
       driftStrip.classList.toggle('has-overflow', isDriftOverflowing);
     }
+    this.updateDockHeightVar();
   };
 
   private onDocumentPointerDown = (e: PointerEvent): void => {
     const path = e.composedPath();
+    if (this.isModesPopoverOpen) {
+      const modesPopover = this.container.querySelector('.modes-popover');
+      const modeTrigger = this.container.querySelector('.dock-mode-btn');
+      if (
+        !(modesPopover && path.includes(modesPopover)) &&
+        !(modeTrigger && path.includes(modeTrigger))
+      ) {
+        this.closeModesPopover(true);
+      }
+    }
+
     if (this.isOverlaysPopoverOpen) {
       const popover = this.container.querySelector('.overlays-popover');
       const triggerBtn = this.container.querySelector('.dock-overlays-btn');
@@ -254,13 +282,61 @@ export class FloatingControls {
         e.stopPropagation();
         e.preventDefault();
         this.closeOverlaysPopover(true);
+        return;
+      }
+      if (this.isModesPopoverOpen) {
+        e.stopPropagation();
+        e.preventDefault();
+        this.closeModesPopover(true);
       }
     }
   };
 
+  public toggleModesPopover(): void {
+    const next = !this.isModesPopoverOpen;
+    if (next) {
+      this.closeOverlaysPopover(false);
+      this.closeLooksPopover(false);
+      this.closeAudioPopover(false);
+      this.closeExportPopover(false);
+    }
+    this.isModesPopoverOpen = next;
+    this.updateModesPopoverVisibility();
+    this.options.onPopoverToggle?.(this.isModesPopoverOpen);
+  }
+
+  public closeModesPopover(returnFocus: boolean = false): void {
+    if (this.isModesPopoverOpen) {
+      this.isModesPopoverOpen = false;
+      this.updateModesPopoverVisibility();
+      this.options.onPopoverToggle?.(false);
+      if (returnFocus) {
+        const triggerBtn = this.container.querySelector<HTMLButtonElement>('.dock-mode-btn');
+        triggerBtn?.focus();
+      }
+    }
+  }
+
+  public getIsModesPopoverOpen(): boolean {
+    return this.isModesPopoverOpen;
+  }
+
+  private updateModesPopoverVisibility(): void {
+    const popover = this.container.querySelector('.modes-popover');
+    const triggerBtn = this.container.querySelector('.dock-mode-btn');
+    if (popover) {
+      popover.classList.toggle('is-open', this.isModesPopoverOpen);
+    }
+    if (triggerBtn) {
+      triggerBtn.classList.toggle('popover-open', this.isModesPopoverOpen);
+      triggerBtn.setAttribute('aria-expanded', this.isModesPopoverOpen ? 'true' : 'false');
+    }
+  }
+
   public toggleOverlaysPopover(): void {
     const next = !this.isOverlaysPopoverOpen;
     if (next) {
+      this.closeModesPopover(false);
       this.closeLooksPopover(false);
       this.closeAudioPopover(false);
       this.closeExportPopover(false);
@@ -290,6 +366,7 @@ export class FloatingControls {
     if (!this.looksPanel) return;
     const willOpen = !this.looksPanel.getIsOpen();
     if (willOpen) {
+      this.closeModesPopover(false);
       this.closeOverlaysPopover(false);
       this.closeAudioPopover(false);
       this.closeExportPopover(false);
@@ -309,6 +386,7 @@ export class FloatingControls {
     if (!this.audioPanel) return;
     const willOpen = !this.audioPanel.getIsOpen();
     if (willOpen) {
+      this.closeModesPopover(false);
       this.closeOverlaysPopover(false);
       this.closeLooksPopover(false);
       this.closeExportPopover(false);
@@ -328,6 +406,7 @@ export class FloatingControls {
     if (!this.exportPanel) return;
     const willOpen = !this.exportPanel.getIsOpen();
     if (willOpen) {
+      this.closeModesPopover(false);
       this.closeOverlaysPopover(false);
       this.closeLooksPopover(false);
       this.closeAudioPopover(false);
@@ -354,6 +433,10 @@ export class FloatingControls {
   }
 
   public syncLiveSourceState(): void {
+    this.exportPanel?.syncState();
+  }
+
+  public syncDepthState(): void {
     this.exportPanel?.syncState();
   }
 
@@ -417,6 +500,22 @@ export class FloatingControls {
     // 2. Sync Mode selection
     const modePills = this.container.querySelectorAll('.mode-pill');
     modePills.forEach((p) => {
+      const isMatch = p.getAttribute('data-mode') === this.currentMode;
+      p.classList.toggle('active', isMatch);
+      p.setAttribute('aria-checked', isMatch ? 'true' : 'false');
+    });
+    const activeModeInfo = MODES.find((m) => m.name === this.currentMode) ?? MODES[0];
+    const modeSelectorBtn = this.container.querySelector<HTMLButtonElement>('.dock-mode-btn');
+    if (modeSelectorBtn) {
+      const labelEl = modeSelectorBtn.querySelector('.dock-mode-label');
+      if (labelEl) {
+        labelEl.textContent = activeModeInfo.label;
+      }
+      modeSelectorBtn.setAttribute('aria-label', `Mode: ${activeModeInfo.label}. Choose particle mode`);
+      modeSelectorBtn.setAttribute('title', `Particle Mode: ${activeModeInfo.label} (1–7)`);
+    }
+    const modePopoverPills = this.container.querySelectorAll('.popover-mode-pill');
+    modePopoverPills.forEach((p) => {
       const isMatch = p.getAttribute('data-mode') === this.currentMode;
       p.classList.toggle('active', isMatch);
       p.setAttribute('aria-checked', isMatch ? 'true' : 'false');
@@ -538,6 +637,7 @@ export class FloatingControls {
 
   public render(): void {
     const isAnyActive = this.isAnyOverlayActive();
+    const activeModeInfo = MODES.find((m) => m.name === this.currentMode) ?? MODES[0];
 
     this.container.innerHTML = `
       <div class="floating-controls-inner">
@@ -631,6 +731,39 @@ export class FloatingControls {
             </div>
           </div>
 
+          <!-- Modes Popover (shown below 1200px when mode pills collapse) -->
+          <div
+            class="modes-popover glassmorphic-panel ${this.isModesPopoverOpen ? 'is-open' : ''}"
+            role="menu"
+            aria-label="Particle Modes Menu"
+          >
+            <div class="popover-header">
+              <span class="popover-title">Particle Mode</span>
+              <button type="button" class="popover-close-btn modes-popover-close-btn" aria-label="Close Modes Menu" title="Close">
+                ${ICONS.close}
+              </button>
+            </div>
+            <div class="modes-popover-list">
+              ${MODES.map((m) => {
+                const isActive = m.name === this.currentMode;
+                return `
+                  <button
+                    type="button"
+                    class="popover-mode-pill ${isActive ? 'active' : ''}"
+                    data-mode="${m.name}"
+                    role="menuitemradio"
+                    aria-checked="${isActive ? 'true' : 'false'}"
+                    aria-label="${m.label} mode (shortcut ${m.shortcut})"
+                    title="Switch to ${m.label} mode (${m.shortcut})"
+                  >
+                    <span class="mode-text">${m.label}</span>
+                    <span class="popover-mode-key" aria-hidden="true">${m.shortcut}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
           <!-- Overlays Popover (positioned directly above trigger/dock) -->
           <div 
             class="overlays-popover glassmorphic-panel ${this.isOverlaysPopoverOpen ? 'is-open' : ''}" 
@@ -668,7 +801,7 @@ export class FloatingControls {
           <!-- Bottom-centre dock panel: ONE row -->
           <nav class="bottom-dock glassmorphic-panel" aria-label="Modes, Overlays, and Palette">
             <div class="dock-scroll-viewport">
-              <!-- Segmented Control with 7 modes -->
+              <!-- Segmented Control with 7 modes (shrinks & scrolls >= 1200px) -->
               <div class="modes-segmented-control" role="radiogroup" aria-label="Particle Modes">
                 ${MODES.map((m) => {
                   const isActive = m.name === this.currentMode;
@@ -689,69 +822,84 @@ export class FloatingControls {
                 }).join('')}
               </div>
 
-              <div class="dock-divider" aria-hidden="true"></div>
-
-              <!-- Overlays Popover Trigger Button -->
-              <button 
+              <!-- Single Mode Selector Button (shown below 1200px) -->
+              <button
                 type="button"
-                class="dock-overlays-btn ${isAnyActive ? 'has-active' : ''} ${this.isOverlaysPopoverOpen ? 'popover-open' : ''}" 
-                aria-haspopup="dialog"
-                aria-expanded="${this.isOverlaysPopoverOpen}"
-                title="HUD Overlays"
-                aria-label="HUD Overlays"
+                class="dock-mode-btn ${this.isModesPopoverOpen ? 'popover-open' : ''}"
+                aria-haspopup="menu"
+                aria-expanded="${this.isModesPopoverOpen}"
+                aria-label="Mode: ${activeModeInfo.label}. Choose particle mode"
+                title="Particle Mode: ${activeModeInfo.label} (1–7)"
               >
-                <span class="dock-overlays-icon">${ICONS.layers}</span>
-                <span class="dock-overlays-text">Overlays</span>
-                <span class="dock-overlays-dot ${isAnyActive ? 'visible' : ''}" aria-hidden="true"></span>
-              </button>
-
-              <!-- Looks Popover Trigger Button -->
-              <button 
-                type="button"
-                class="dock-looks-btn" 
-                aria-haspopup="dialog"
-                aria-expanded="false"
-                title="Looks & Sharing"
-                aria-label="Looks & Sharing"
-              >
-                <span class="dock-overlays-icon">${ICONS.sparkles}</span>
-                <span class="dock-overlays-text">Looks</span>
-              </button>
-
-              <!-- Audio Popover Trigger Button -->
-              <button 
-                type="button"
-                class="dock-audio-btn" 
-                aria-haspopup="dialog"
-                aria-expanded="false"
-                title="Audio Reactive"
-                aria-label="Audio Reactive"
-              >
-                <span class="dock-overlays-icon">${ICONS.audio}</span>
-                <span class="dock-overlays-text">Audio</span>
-                <span class="dock-audio-dot" aria-hidden="true"></span>
+                <span class="dock-mode-label">${activeModeInfo.label}</span>
+                <span class="dock-mode-chevron" aria-hidden="true">${ICONS.chevronDown}</span>
               </button>
 
               <div class="dock-divider" aria-hidden="true"></div>
 
-              <!-- Three 20px round swatches for palette: True, Negative, Paper (ON_WHITE) -->
-              <div class="palette-swatches-group" role="radiogroup" aria-label="Color Palette">
-                ${PALETTES.map((p) => {
-                  const isActive = p.name === this.currentColorMode;
-                  return `
-                    <button 
-                      type="button"
-                      class="palette-swatch-btn ${isActive ? 'active' : ''}" 
-                      data-color="${p.name}" 
-                      role="radio" 
-                      aria-checked="${isActive}" 
-                      title="${p.tooltip}" 
-                      aria-label="${p.tooltip}"
-                    >
-                      <span class="swatch-circle ${p.swatchClass}" aria-hidden="true"></span>
-                    </button>
-                  `;
-                }).join('')}
+              <div class="dock-middle-group">
+                <!-- Overlays Popover Trigger Button -->
+                <button 
+                  type="button"
+                  class="dock-overlays-btn ${isAnyActive ? 'has-active' : ''} ${this.isOverlaysPopoverOpen ? 'popover-open' : ''}" 
+                  aria-haspopup="dialog"
+                  aria-expanded="${this.isOverlaysPopoverOpen}"
+                  title="HUD Overlays"
+                  aria-label="HUD Overlays"
+                >
+                  <span class="dock-overlays-icon">${ICONS.layers}</span>
+                  <span class="dock-overlays-text">Overlays</span>
+                  <span class="dock-overlays-dot ${isAnyActive ? 'visible' : ''}" aria-hidden="true"></span>
+                </button>
+
+                <!-- Looks Popover Trigger Button -->
+                <button 
+                  type="button"
+                  class="dock-looks-btn" 
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  title="Looks & Sharing"
+                  aria-label="Looks & Sharing"
+                >
+                  <span class="dock-overlays-icon">${ICONS.sparkles}</span>
+                  <span class="dock-overlays-text">Looks</span>
+                </button>
+
+                <!-- Audio Popover Trigger Button -->
+                <button 
+                  type="button"
+                  class="dock-audio-btn" 
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  title="Audio Reactive"
+                  aria-label="Audio Reactive"
+                >
+                  <span class="dock-overlays-icon">${ICONS.audio}</span>
+                  <span class="dock-overlays-text">Audio</span>
+                  <span class="dock-audio-dot" aria-hidden="true"></span>
+                </button>
+
+                <div class="dock-divider" aria-hidden="true"></div>
+
+                <!-- Three 20px round swatches for palette: True, Negative, Paper (ON_WHITE) -->
+                <div class="palette-swatches-group" role="radiogroup" aria-label="Color Palette">
+                  ${PALETTES.map((p) => {
+                    const isActive = p.name === this.currentColorMode;
+                    return `
+                      <button 
+                        type="button"
+                        class="palette-swatch-btn ${isActive ? 'active' : ''}" 
+                        data-color="${p.name}" 
+                        role="radio" 
+                        aria-checked="${isActive}" 
+                        title="${p.tooltip}" 
+                        aria-label="${p.tooltip}"
+                      >
+                        <span class="swatch-circle ${p.swatchClass}" aria-hidden="true"></span>
+                      </button>
+                    `;
+                  }).join('')}
+                </div>
               </div>
             </div>
           </nav>
@@ -836,6 +984,7 @@ export class FloatingControls {
     this.mountAudioPanel();
     this.mountExportPanel();
     this.updateScrollMask();
+    this.updateDockHeightVar();
   }
 
   private mountLooksPanel(): void {
@@ -929,6 +1078,7 @@ export class FloatingControls {
       getColorMode: () => this.currentColorMode,
       getAudioState: this.options.getAudioState,
       getLiveSourceKind: this.options.getLiveSourceKind,
+      getCurrentImage: this.options.getCurrentImage,
       onToggleRecordVideo: () => this.options.onToggleRecordVideo(),
       onShowToast: (msg) => this.options.onShowToast?.(msg),
       getTriggerButton: () => this.container.querySelector<HTMLButtonElement>('.btn-export-panel'),
@@ -991,22 +1141,55 @@ export class FloatingControls {
       });
     }
 
-    // Mode Selection
+    // Mode Selection (pills + compact selector popover)
+    const selectMode = (mode: ModeName, closeModesMenu: boolean) => {
+      this.currentMode = mode;
+      this.syncControls();
+      this.closeOverlaysPopover();
+      if (closeModesMenu) {
+        this.closeModesPopover(true);
+      }
+      this.options.onModeSelect(mode);
+    };
+
     const modePills = this.container.querySelectorAll('.mode-pill');
     modePills.forEach((pill) => {
       pill.addEventListener('click', () => {
         const mode = pill.getAttribute('data-mode') as ModeName;
         if (mode) {
-          this.currentMode = mode;
-          modePills.forEach((p) => {
-            const isMatch = p.getAttribute('data-mode') === mode;
-            p.classList.toggle('active', isMatch);
-            p.setAttribute('aria-checked', isMatch ? 'true' : 'false');
-          });
-          this.closeOverlaysPopover();
-          this.options.onModeSelect(mode);
+          selectMode(mode, false);
         }
       });
+    });
+
+    const modeTrigger = this.container.querySelector<HTMLButtonElement>('.dock-mode-btn');
+    modeTrigger?.addEventListener('pointerdown', (e) => e.stopPropagation());
+    modeTrigger?.addEventListener('mousedown', (e) => e.stopPropagation());
+    modeTrigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleModesPopover();
+    });
+
+    const modesPopover = this.container.querySelector<HTMLElement>('.modes-popover');
+    if (modesPopover) {
+      modesPopover.addEventListener('pointerdown', (e) => e.stopPropagation());
+      modesPopover.addEventListener('mousedown', (e) => e.stopPropagation());
+      modesPopover.addEventListener('click', (e) => {
+        const target = e.target as HTMLElement | null;
+        const btn = target?.closest<HTMLButtonElement>('button[data-mode]');
+        if (!btn) return;
+        e.stopPropagation();
+        const mode = btn.dataset.mode as ModeName | undefined;
+        if (mode) {
+          selectMode(mode, true);
+        }
+      });
+    }
+
+    const modesPopoverCloseBtn = this.container.querySelector<HTMLButtonElement>('.modes-popover-close-btn');
+    modesPopoverCloseBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeModesPopover(true);
     });
 
     // Overlays Popover container event handling
