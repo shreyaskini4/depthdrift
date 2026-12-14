@@ -21,7 +21,7 @@ import type {
   ParticleSettings,
   QualityLevel,
 } from '@/types';
-import { createFocusTrap, type FocusTrap } from './accessibility';
+import { createFocusTrap, prefersReducedMotion, type FocusTrap } from './accessibility';
 import { ICONS } from './icons';
 import { bindDepthSection, renderDepthSection, syncDepthSection } from './sections/depthSection';
 import {
@@ -467,19 +467,26 @@ export class SettingsDrawer {
           <span class="drawer-section-toggle-title">${title}</span>
           <span class="drawer-section-chevron" aria-hidden="true">${ICONS.chevronDown}</span>
         </button>
-        <div class="drawer-section-panel" id="drawer-section-panel-${id}" ${isExpanded ? '' : 'hidden'}>
-          <div class="drawer-section-content ${hideInnerTitles ? 'drawer-section-hide-inner-title' : ''}">
-            ${bodyHtml}
-            <div class="section-footer-reset">
-              <button
-                type="button"
-                class="section-reset-btn"
-                data-reset-section="${id}"
-                title="Reset ${title} to defaults"
-              >
-                ${ICONS.refresh}
-                <span>Reset to defaults</span>
-              </button>
+        <div
+          class="drawer-section-panel"
+          id="drawer-section-panel-${id}"
+          aria-hidden="${isExpanded ? 'false' : 'true'}"
+          ${isExpanded ? '' : 'inert'}
+        >
+          <div class="drawer-section-panel-inner">
+            <div class="drawer-section-content ${hideInnerTitles ? 'drawer-section-hide-inner-title' : ''}">
+              ${bodyHtml}
+              <div class="section-footer-reset">
+                <button
+                  type="button"
+                  class="section-reset-btn"
+                  data-reset-section="${id}"
+                  title="Reset ${title} to defaults"
+                >
+                  ${ICONS.refresh}
+                  <span>Reset to defaults</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -495,11 +502,8 @@ export class SettingsDrawer {
     section.classList.toggle('is-expanded', expanded);
     toggle?.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     if (panel) {
-      if (expanded) {
-        panel.removeAttribute('hidden');
-      } else {
-        panel.setAttribute('hidden', '');
-      }
+      panel.setAttribute('aria-hidden', expanded ? 'false' : 'true');
+      panel.inert = !expanded;
     }
   }
 
@@ -1065,16 +1069,16 @@ export class SettingsDrawer {
 
     this.container.innerHTML = `
       <div class="drawer-header">
-        <div class="drawer-title-group">
-          <h2 class="drawer-title">Settings</h2>
-          <span class="drawer-subtitle">Particle &amp; HUD parameters</span>
+        <div class="drawer-header-top">
+          <div class="drawer-title-group">
+            <h2 class="drawer-title">Settings</h2>
+            <span class="drawer-subtitle">Particle &amp; HUD parameters</span>
+          </div>
+          <button type="button" class="drawer-close-btn" aria-label="Close settings (Esc)" title="Close settings (Esc)">
+            ${ICONS.close}
+          </button>
         </div>
-        <button type="button" class="drawer-close-btn" aria-label="Close settings (Esc)" title="Close settings (Esc)">
-          ${ICONS.close}
-        </button>
-      </div>
 
-      <div class="drawer-body">
         <!-- Search / Filter Box -->
         <div class="drawer-search-wrap">
           <span class="drawer-search-icon" aria-hidden="true">${SEARCH_ICON_SVG}</span>
@@ -1097,7 +1101,9 @@ export class SettingsDrawer {
             ${ICONS.close}
           </button>
         </div>
+      </div>
 
+      <div class="drawer-body">
         <div id="drawer-search-empty" class="drawer-search-empty hidden" role="status" aria-live="polite">
           No settings match "<span id="drawer-search-query"></span>".
         </div>
@@ -1267,14 +1273,13 @@ export class SettingsDrawer {
           'advanced overlays marks trackers links scan trails draw crop line weight tilt model cache debug about licenses tour credits',
           advancedBody
         )}
+      </div>
 
-        <!-- Overall Reset Action -->
-        <div class="settings-actions">
-          <button type="button" class="btn btn-secondary btn-reset-defaults" id="btn-reset-defaults">
-            ${ICONS.refresh}
-            <span>Reset all to defaults</span>
-          </button>
-        </div>
+      <div class="drawer-footer">
+        <button type="button" class="btn btn-secondary btn-reset-defaults" id="btn-reset-defaults">
+          ${ICONS.refresh}
+          <span>Reset all to defaults</span>
+        </button>
       </div>
     `;
 
@@ -1313,6 +1318,14 @@ export class SettingsDrawer {
           this.expandedSections[id] = nextExpanded;
         }
         this.setSectionExpanded(id, nextExpanded);
+        if (nextExpanded && section) {
+          requestAnimationFrame(() => {
+            section.scrollIntoView({
+              block: 'start',
+              behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+            });
+          });
+        }
       });
     });
 
