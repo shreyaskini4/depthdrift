@@ -19,3 +19,4 @@ export * from './cache';
 export * from './pipeline';
 export * from './depthEstimator';
 export * from './realtimeDepth';
+export * from './modelState';

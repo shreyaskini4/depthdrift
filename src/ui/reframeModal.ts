@@ -3,6 +3,7 @@
  * Calm darkroom crop & aspect-ratio framing step before depth estimation runs.
  */
 
+import { createFocusTrap, type FocusTrap } from './accessibility';
 import { ICONS } from './icons';
 
 export type AspectPreset = 'original' | '1:1' | '4:5' | '16:9' | '9:16';
@@ -56,7 +57,7 @@ export class ReframeModal {
   private dragStartCrop: NormalizedRect = { x: 0, y: 0, w: 1, h: 1 };
 
   private resolver: ((result: ReframeResult | null) => void) | null = null;
-  private previousFocusEl: HTMLElement | null = null;
+  private focusTrap: FocusTrap;
 
   constructor(parent: HTMLElement) {
     this.backdrop = document.createElement('div');
@@ -72,6 +73,11 @@ export class ReframeModal {
     this.panel.setAttribute('role', 'dialog');
     this.panel.setAttribute('aria-modal', 'true');
     this.panel.setAttribute('aria-labelledby', 'reframe-modal-title');
+    this.panel.setAttribute('aria-hidden', 'true');
+
+    this.focusTrap = createFocusTrap(this.panel, {
+      onEscape: () => this.cancel(),
+    });
 
     this.render();
     this.bindEvents();
@@ -365,15 +371,13 @@ export class ReframeModal {
     this.activePreset = 'original';
     this.applyPreset('original');
 
-    this.previousFocusEl =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
     this.isOpen = true;
     this.backdrop.classList.add('active');
     this.panel.classList.add('open');
+    this.panel.setAttribute('aria-hidden', 'false');
 
     const continueBtn = this.panel.querySelector('#reframe-continue-btn') as HTMLElement | null;
-    window.setTimeout(() => continueBtn?.focus(), 0);
+    window.setTimeout(() => this.focusTrap.activate(continueBtn), 0);
 
     return new Promise<ReframeResult | null>((resolve) => {
       this.resolver = resolve;
@@ -461,11 +465,9 @@ export class ReframeModal {
     this.dragMode = null;
     this.backdrop.classList.remove('active');
     this.panel.classList.remove('open');
+    this.panel.setAttribute('aria-hidden', 'true');
     this.previewImgEl.removeAttribute('src');
-    if (this.previousFocusEl && typeof this.previousFocusEl.focus === 'function') {
-      this.previousFocusEl.focus();
-    }
-    this.previousFocusEl = null;
+    this.focusTrap.deactivate(true);
   }
 
   private cleanupSource(): void {

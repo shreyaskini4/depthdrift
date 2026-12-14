@@ -84,6 +84,9 @@ export class DepthEstimatorImpl implements DepthEstimator {
 
       case 'INIT_COMPLETE':
         this.ready = true;
+        if (data.progress && pending.onProgress) {
+          pending.onProgress(data.progress);
+        }
         this.pendingRequests.delete(data.id);
         pending.resolve(undefined);
         break;
@@ -233,7 +236,7 @@ export class DepthEstimatorImpl implements DepthEstimator {
 
     const reqId = this.nextId('init');
 
-    return new Promise<void>((resolve) => {
+    return new Promise<void>((resolve, reject) => {
       this.pendingRequests.set(reqId, {
         resolve: () => {
           this.initializing = false;
@@ -241,17 +244,8 @@ export class DepthEstimatorImpl implements DepthEstimator {
         },
         reject: (err) => {
           this.initializing = false;
-          console.warn('[DepthEstimator] Remote model init failed, switching to procedural fallback:', err);
-          // Don't leave app stranded; mark fallback as active
-          this.ready = true;
-          if (onProgress) {
-            onProgress({
-              stage: 'ready',
-              progress: 100,
-              message: 'Using heuristic fallback depth estimator.',
-            });
-          }
-          resolve();
+          console.warn('[DepthEstimator] Remote model init failed:', err);
+          reject(err instanceof Error ? err : new Error(String(err)));
         },
         onProgress,
       });

@@ -521,20 +521,37 @@ export class GestureController {
     );
   }
 
+  private isInteractiveElement(target: EventTarget | null): boolean {
+    const el = target as HTMLElement | null;
+    if (!el) return false;
+    const tag = el.tagName;
+    return (
+      tag === 'BUTTON' ||
+      tag === 'A' ||
+      tag === 'SUMMARY' ||
+      el.getAttribute('role') === 'button' ||
+      el.getAttribute('role') === 'radio' ||
+      el.getAttribute('role') === 'switch' ||
+      el.getAttribute('role') === 'tab' ||
+      el.getAttribute('role') === 'menuitem'
+    );
+  }
+
   /**
    * Keyboard shortcuts:
    * '+' / '-' -> zoom
    * '0' -> resetView()
    * 'b' / 'B' -> flipView() (180 deg yaw)
-   * Arrow keys -> pan only when zoom > 1
+   * Arrow keys -> pan when zoom > 1, or orbit 3D view when zoom <= 1 (Shift+Arrow always pans, Alt+Arrow always orbits)
    * 'h' / 'H' -> toggle hand tool
-   * Space -> hold to pan
+   * Space -> hold to pan (when not on an interactive control)
    */
   private onKeyDown = (e: KeyboardEvent): void => {
     if (this.isTextInput(e.target)) return;
 
-    // Space key tracking for Space + left drag PAN
+    // Space key tracking for Space + left drag PAN (let buttons/links/controls activate on Space)
     if (e.code === 'Space') {
+      if (this.isInteractiveElement(e.target)) return;
       e.preventDefault();
       this.isSpaceDown = true;
       this.updateCursor();
@@ -570,30 +587,30 @@ export class GestureController {
       return;
     }
 
-    // Arrow keys: pan only when zoom > 1
+    // Arrow keys: pan when zoom > 1 (or Shift held), otherwise orbit 3D view
     const zoom = this.engine.getView().zoom;
-    if (zoom > 1.0) {
+    if (
+      e.key === 'ArrowLeft' ||
+      e.key === 'ArrowRight' ||
+      e.key === 'ArrowUp' ||
+      e.key === 'ArrowDown'
+    ) {
+      e.preventDefault();
+      const shouldPan = !e.altKey && (e.shiftKey || zoom > 1.0);
       const step = 40;
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        this.engine.panByPixels(step, 0);
-        return;
+      if (shouldPan) {
+        if (e.key === 'ArrowLeft') this.engine.panByPixels(step, 0);
+        else if (e.key === 'ArrowRight') this.engine.panByPixels(-step, 0);
+        else if (e.key === 'ArrowUp') this.engine.panByPixels(0, step);
+        else if (e.key === 'ArrowDown') this.engine.panByPixels(0, -step);
+      } else {
+        const orbitStep = 24;
+        if (e.key === 'ArrowLeft') this.engine.orbitByPixels(-orbitStep, 0);
+        else if (e.key === 'ArrowRight') this.engine.orbitByPixels(orbitStep, 0);
+        else if (e.key === 'ArrowUp') this.engine.orbitByPixels(0, -orbitStep);
+        else if (e.key === 'ArrowDown') this.engine.orbitByPixels(0, orbitStep);
       }
-      if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        this.engine.panByPixels(-step, 0);
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        this.engine.panByPixels(0, step);
-        return;
-      }
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        this.engine.panByPixels(0, -step);
-        return;
-      }
+      return;
     }
 
     // Hand tool toggle: 'h' or 'H'

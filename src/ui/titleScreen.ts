@@ -3,6 +3,13 @@
  * Minimalist opening overlay and drag-and-drop ingestion interface.
  */
 
+import {
+  getBackendHelpText,
+  getBackendLabel,
+  getOfflineStatusNote,
+  modelState,
+  type ModelStateSnapshot,
+} from '@/depth';
 import { ICONS } from './icons';
 
 export interface TitleScreenOptions {
@@ -12,6 +19,8 @@ export interface TitleScreenOptions {
   onVideoFileRequested?: () => void;
   onClose?: () => void;
   onError?: (message: string) => void;
+  onRetryModel?: () => void;
+  onUseProceduralFallback?: () => void;
 }
 
 export class TitleScreen {
@@ -21,6 +30,8 @@ export class TitleScreen {
   private isVisible: boolean = true;
   private isDragOver: boolean = false;
   private hasExistingImages: boolean = false;
+  private modelStatus: ModelStateSnapshot = modelState.getSnapshot();
+  private unsubscribeModelState: (() => void) | null = null;
 
   constructor(parent: HTMLElement, options: TitleScreenOptions) {
     this.options = options;
@@ -49,13 +60,31 @@ export class TitleScreen {
     this.render();
     this.setupDragAndDrop();
     this.setupClipboardPaste();
+    this.unsubscribeModelState = modelState.subscribe((snap) => {
+      this.setModelStatus(snap);
+    });
     parent.appendChild(this.container);
     parent.appendChild(this.fileInput);
   }
 
   public setHasExistingImages(hasImages: boolean): void {
+    if (this.hasExistingImages === hasImages) return;
     this.hasExistingImages = hasImages;
     this.render();
+  }
+
+  public setModelStatus(status: ModelStateSnapshot): void {
+    this.modelStatus = status;
+    const footerEl = this.container.querySelector('.title-model-status');
+    if (footerEl) {
+      footerEl.innerHTML = this.renderModelStatusInner();
+      this.bindModelStatusActions(footerEl);
+    }
+  }
+
+  public dispose(): void {
+    this.unsubscribeModelState?.();
+    this.unsubscribeModelState = null;
   }
 
   public show(): void {
@@ -270,11 +299,166 @@ export class TitleScreen {
     });
   }
 
+  private formatBytesMB(bytes: number): string {
+    return (bytes / (1024 * 1024)).toFixed(1);
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  private bindModelStatusActions(root: Element): void {
+    root.querySelector('#btn-title-retry-model')?.addEventListener('click', () => {
+      this.options.onRetryModel?.();
+    });
+    root.querySelector('#btn-title-fallback-model')?.addEventListener('click', () => {
+      this.options.onUseProceduralFallback?.();
+    });
+  }
+
+  private renderModelStatusInner(): string {
+    const snap = this.modelStatus;
+    const { state, progress = 0, loaded, total, modelName, backend, fromCache, isOffline, hasCachedModel, error } =
+      snap;
+    const backendLabel = getBackendLabel(backend);
+    const backendHelp = getBackendHelpText(backend);
+    const offlineNote = getOfflineStatusNote(snap);
+
+    if (state === 'error' && error) {
+      return `
+        <div class="title-model-card title-model-error" role="alert" aria-live="assertive">
+          <div class="title-model-progress-row">
+            <span class="title-model-state-label state-error">
+              ${ICONS.alert}
+              <span>${this.escapeHtml(error.title)}</span>
+            </span>
+            ${backend !== 'unknown' ? `<span class="model-backend-pill backend-${backend}" title="${this.escapeHtml(backendHelp)}">${this.escapeHtml(backendLabel)}</span>` : ''}
+          </div>
+          <p class="title-model-error-msg">${this.escapeHtml(error.message)} ${this.escapeHtml(error.actionHint)}</p>
+          <div class="title-model-error-actions">
+            <button type="button" class="btn btn-primary btn-xs" id="btn-title-retry-model">
+              ${ICONS.refresh}
+              <span>Retry</span>
+            </button>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-title-fallback-model">
+              <span>Use approximate depth</span>
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    if (state === 'downloading' || state === 'initializing' || state === 'inferring') {
+      const pct = Math.min(100, Math.max(0, Math.round(progress)));
+      const label =
+        state === 'downloading'
+          ? `Downloading ${modelName || 'Depth model'}`
+          : state === 'initializing'
+            ? `Initializing ${modelName || 'Depth model'}`
+            : 'Estimating depth';
+
+      const icon = state === 'downloading' ? ICONS.download : ICONS.loader;
+      let metaText = `${pct}%`;
+      if (state === 'downloading' && typeof loaded === 'number' && loaded > 0) {
+        const sizeText =
+          typeof total === 'number' && total > 0
+            ? `${this.formatBytesMB(loaded)} / ${this.formatBytesMB(total)} MB`
+            : `${this.formatBytesMB(loaded)} MB`;
+        metaText = `${sizeText} · ${pct}%`;
+      } else if (state === 'initializing') {
+        metaText = backend !== 'unknown' ? `${backendLabel} · ${pct}%` : `${pct}%`;
+      }
+
+      const indeterminate = state === 'initializing';
+
+      return `
+        <div class="title-model-progress" role="status" aria-live="polite">
+          <div class="title-model-progress-row">
+            <span class="title-model-state-label state-${state}">
+              ${icon}
+              <span class="title-model-name">${this.escapeHtml(label)}</span>
+            </span>
+            <span class="title-model-meta">${this.escapeHtml(metaText)}</span>
+          </div>
+          <div
+            class="progress-track ${indeterminate ? 'indeterminate' : ''}"
+            role="progressbar"
+            aria-valuenow="${pct}"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-label="${this.escapeHtml(label)}"
+          >
+            <div class="progress-fill" style="width: ${pct}%;"></div>
+          </div>
+          ${backend === 'wasm' ? `<div class="title-model-subnote">${this.escapeHtml(backendHelp)}</div>` : ''}
+        </div>
+      `;
+    }
+
+    if (state === 'ready') {
+      const stateText = fromCache || hasCachedModel ? 'Ready (Cached)' : 'Ready';
+      const backendBadge =
+        backend !== 'unknown'
+          ? `<span class="model-backend-pill backend-${backend}" title="${this.escapeHtml(backendHelp)}">${this.escapeHtml(backendLabel)}</span>`
+          : '';
+      return `
+        <div class="title-model-ready-wrap" role="status" aria-live="polite">
+          <div class="title-footer-hint title-footer-status-row">
+            <span class="title-model-state-label state-ready">
+              ${ICONS.check}
+              <span>${this.escapeHtml(stateText)}</span>
+            </span>
+            ${backendBadge}
+          </div>
+          <div class="title-model-subnote">
+            ${isOffline ? ICONS.wifiOff : ''}
+            <span>${this.escapeHtml(offlineNote)}</span>
+          </div>
+          ${backend === 'wasm' ? `<div class="title-model-subnote">${this.escapeHtml(backendHelp)}</div>` : ''}
+        </div>
+      `;
+    }
+
+    // Idle state
+    if (isOffline && !hasCachedModel) {
+      return `
+        <div class="title-model-ready-wrap" role="status" aria-live="polite">
+          <div class="title-footer-hint title-footer-status-row">
+            <span class="title-model-state-label state-offline">
+              ${ICONS.wifiOff}
+              <span>Offline — no cached model</span>
+            </span>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-title-retry-model">
+              ${ICONS.refresh}
+              <span>Retry</span>
+            </button>
+          </div>
+          <div class="title-model-subnote">Connect to download the depth model, or use approximate local depth.</div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="title-model-ready-wrap">
+        <div class="title-footer-hint title-footer-status-row">
+          <span class="title-model-state-label state-idle">
+            ${ICONS.layers}
+            <span>Idle · ${this.escapeHtml(offlineNote)}</span>
+          </span>
+        </div>
+      </div>
+    `;
+  }
+
   public render(): void {
     this.container.innerHTML = `
       <div class="title-screen-inner">
         ${this.hasExistingImages ? `
-          <button class="title-close-btn" aria-label="Close" title="Return to canvas">
+          <button type="button" class="title-close-btn" aria-label="Close add image screen" title="Return to canvas">
             ${ICONS.close}
           </button>
         ` : ''}
@@ -286,54 +470,54 @@ export class TitleScreen {
           </h1>
         </div>
 
-        <div class="drop-zone" id="drop-zone" tabindex="0" role="button" aria-label="Drop up to four images or browse">
+        <button type="button" class="drop-zone" id="drop-zone" aria-label="Drop an image here or browse for image files">
           <div class="drop-zone-content">
-            <div class="drop-zone-icon">
+            <div class="drop-zone-icon" aria-hidden="true">
               ${ICONS.upload}
             </div>
-            <div class="drop-zone-text-primary">Drop up to four images</div>
+            <div class="drop-zone-text-primary">Drop an image here</div>
           </div>
-        </div>
+        </button>
 
         <div class="title-action-buttons">
-          <button class="btn btn-primary" id="btn-add-pictures">
+          <button type="button" class="btn btn-primary" id="btn-add-pictures">
             ${ICONS.plus}
-            <span>Add images</span>
+            <span>Add an image</span>
           </button>
 
-          <button class="btn btn-secondary" id="btn-try-demo">
+          <button type="button" class="btn btn-secondary" id="btn-try-demo">
             ${ICONS.sparkles}
-            <span>Load demo artwork</span>
+            <span>Load demo image</span>
           </button>
+        </div>
 
-          <button class="btn btn-secondary" id="btn-start-webcam">
+        <div class="title-secondary-actions">
+          <button type="button" class="title-link-btn" id="btn-start-webcam">
             ${ICONS.camera}
             <span>Webcam</span>
           </button>
-
-          <button class="btn btn-secondary" id="btn-open-video">
+          <span class="title-link-sep" aria-hidden="true">·</span>
+          <button type="button" class="title-link-btn" id="btn-open-video">
             ${ICONS.film}
             <span>Video file</span>
           </button>
         </div>
 
-        <div class="title-footer-hint">
-          <span>Runs locally on your device</span>
+        <div class="title-model-status">
+          ${this.renderModelStatusInner()}
         </div>
       </div>
     `;
+
+    const statusEl = this.container.querySelector('.title-model-status');
+    if (statusEl) {
+      this.bindModelStatusActions(statusEl);
+    }
 
     // Bind local click events
     const dropZone = this.container.querySelector('#drop-zone');
     dropZone?.addEventListener('click', () => {
       this.fileInput.click();
-    });
-    dropZone?.addEventListener('keydown', (e: Event) => {
-      const keyEvent = e as KeyboardEvent;
-      if (keyEvent.key === 'Enter' || keyEvent.key === ' ') {
-        keyEvent.preventDefault();
-        this.fileInput.click();
-      }
     });
 
     const addBtn = this.container.querySelector('#btn-add-pictures');

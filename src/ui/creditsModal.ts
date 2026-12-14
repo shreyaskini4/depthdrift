@@ -3,6 +3,7 @@
  * Comprehensive attribution, license details, and upstream repository links.
  */
 
+import { createFocusTrap, type FocusTrap } from './accessibility';
 import { ICONS } from './icons';
 
 export interface CreditsModalOptions {
@@ -156,8 +157,7 @@ export class CreditsModal {
   private backdrop: HTMLElement;
   private options: CreditsModalOptions;
   private isOpen: boolean = false;
-  private previousFocus: HTMLElement | null = null;
-  private handleKeyDown: (e: KeyboardEvent) => void;
+  private focusTrap: FocusTrap;
 
   constructor(parent: HTMLElement, options: CreditsModalOptions) {
     this.options = options;
@@ -171,14 +171,11 @@ export class CreditsModal {
     this.container.setAttribute('role', 'dialog');
     this.container.setAttribute('aria-modal', 'true');
     this.container.setAttribute('aria-label', 'Open-source credits and licenses');
+    this.container.setAttribute('aria-hidden', 'true');
 
-    this.handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && this.isOpen) {
-        e.preventDefault();
-        this.close();
-      }
-    };
-    window.addEventListener('keydown', this.handleKeyDown);
+    this.focusTrap = createFocusTrap(this.container, {
+      onEscape: () => this.close(),
+    });
 
     this.render();
     parent.appendChild(this.backdrop);
@@ -186,12 +183,12 @@ export class CreditsModal {
   }
 
   public open(): void {
-    this.previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     this.isOpen = true;
     this.backdrop.classList.add('active');
     this.container.classList.add('open');
+    this.container.setAttribute('aria-hidden', 'false');
     const closeBtn = this.container.querySelector<HTMLButtonElement>('.credits-close-btn');
-    closeBtn?.focus();
+    this.focusTrap.activate(closeBtn);
   }
 
   public close(): void {
@@ -199,11 +196,9 @@ export class CreditsModal {
     this.isOpen = false;
     this.backdrop.classList.remove('active');
     this.container.classList.remove('open');
+    this.container.setAttribute('aria-hidden', 'true');
     this.options.onClose();
-    if (this.previousFocus && this.previousFocus.isConnected) {
-      this.previousFocus.focus();
-    }
-    this.previousFocus = null;
+    this.focusTrap.deactivate(true);
   }
 
   public toggle(): void {

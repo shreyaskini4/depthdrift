@@ -37,6 +37,14 @@ export class TopBar {
       }
     });
 
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && this.isAddMenuOpen) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.closeAddMenu(true);
+      }
+    });
+
     this.render();
     parent.appendChild(this.container);
   }

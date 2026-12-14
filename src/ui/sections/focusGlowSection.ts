@@ -67,10 +67,10 @@ export function renderFocusGlowSection(
           <div class="setting-item toggle-item">
             <div class="toggle-text">
               <label for="toggle-click-to-focus" class="toggle-label">Click to focus</label>
-              <span class="toggle-description">Click or tap canvas to sample focus depth</span>
+              <span class="toggle-description" id="desc-click-to-focus">Click or tap canvas to sample focus depth</span>
             </div>
             <label class="switch">
-              <input type="checkbox" id="toggle-click-to-focus" ${clickToFocus ? 'checked' : ''} />
+              <input type="checkbox" id="toggle-click-to-focus" aria-describedby="desc-click-to-focus" ${clickToFocus ? 'checked' : ''} />
               <span class="slider-switch"></span>
             </label>
           </div>
@@ -81,10 +81,10 @@ export function renderFocusGlowSection(
           <div class="setting-item toggle-item">
             <div class="toggle-text">
               <label for="toggle-bloom-enabled" class="toggle-label">Enable glow</label>
-              <span class="toggle-description">Half-resolution bloom on bright particles</span>
+              <span class="toggle-description" id="desc-bloom-enabled">Half-resolution bloom on bright particles</span>
             </div>
             <label class="switch">
-              <input type="checkbox" id="toggle-bloom-enabled" ${bloom.enabled ? 'checked' : ''} />
+              <input type="checkbox" id="toggle-bloom-enabled" aria-describedby="desc-bloom-enabled" ${bloom.enabled ? 'checked' : ''} />
               <span class="slider-switch"></span>
             </label>
           </div>

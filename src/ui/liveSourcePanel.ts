@@ -313,7 +313,7 @@ export class LiveSourcePanel {
     switch (name) {
       case 'NotAllowedError':
       case 'PermissionDeniedError':
-        return 'Camera permission was denied. Allow camera access in your browser settings and try again.';
+        return 'Camera permission was denied. Allow camera access in your browser site settings and try again.';
       case 'NotFoundError':
       case 'DevicesNotFoundError':
         return 'No camera was found on this device. Connect a camera and try again.';
@@ -619,7 +619,7 @@ export class LiveSourcePanel {
               Use your camera as a live depth-reactive particle source.
             </p>
             <p class="live-privacy-note">
-              Everything stays on-device. No frames or video ever leave your browser.
+              Enabling will ask for browser camera permission. Everything stays on-device; no frames or video ever leave your browser.
             </p>
             <div class="live-source-actions">
               <button type="button" class="btn btn-primary live-action-btn" data-action="allow-camera">
@@ -689,6 +689,15 @@ export class LiveSourcePanel {
               >
                 ${ICONS.freeze}
                 <span>Freeze frame</span>
+              </button>
+              <button
+                type="button"
+                class="live-control-btn"
+                data-action="cancel"
+                title="Stop camera and release stream"
+              >
+                ${ICONS.close}
+                <span>Stop</span>
               </button>
             </div>
             <p class="live-privacy-note">

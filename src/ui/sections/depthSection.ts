@@ -95,10 +95,10 @@ export function renderDepthSection(depth: DepthTuningSettings): string {
           <div class="setting-item toggle-item">
             <div class="toggle-text">
               <label for="toggle-depth-invert" class="toggle-label">Invert</label>
-              <span class="toggle-description">Flips near and far depth orientation</span>
+              <span class="toggle-description" id="desc-depth-invert">Flips near and far depth orientation</span>
             </div>
             <label class="switch">
-              <input type="checkbox" id="toggle-depth-invert" ${depth.invert ? 'checked' : ''} />
+              <input type="checkbox" id="toggle-depth-invert" aria-describedby="desc-depth-invert" ${depth.invert ? 'checked' : ''} />
               <span class="slider-switch"></span>
             </label>
           </div>

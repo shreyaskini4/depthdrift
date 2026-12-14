@@ -11,6 +11,7 @@
 
 import type { DepthResult } from '@/types';
 import { computeDepthStats } from '@/depth';
+import { createFocusTrap, type FocusTrap } from './accessibility';
 import { ICONS } from './icons';
 
 export interface DepthDebugModalOptions {
@@ -25,6 +26,7 @@ export class DepthDebugModal {
   private activeFileName: string = '';
   private isInverted: boolean = false;
   private isModalOpen: boolean = false;
+  private focusTrap: FocusTrap;
 
   constructor(parent: HTMLElement, options: DepthDebugModalOptions) {
     this.options = options;
@@ -38,6 +40,11 @@ export class DepthDebugModal {
     this.container.setAttribute('role', 'dialog');
     this.container.setAttribute('aria-modal', 'true');
     this.container.setAttribute('aria-label', 'Monocular Depth Map Inspector');
+    this.container.setAttribute('aria-hidden', 'true');
+
+    this.focusTrap = createFocusTrap(this.container, {
+      onEscape: () => this.close(),
+    });
 
     this.render();
     parent.appendChild(this.backdrop);
@@ -52,13 +59,19 @@ export class DepthDebugModal {
     this.render();
     this.backdrop.classList.add('active');
     this.container.classList.add('open');
+    this.container.setAttribute('aria-hidden', 'false');
+    const closeBtn = this.container.querySelector<HTMLButtonElement>('.depth-modal-close-btn');
+    this.focusTrap.activate(closeBtn);
   }
 
   public close(): void {
+    if (!this.isModalOpen) return;
     this.isModalOpen = false;
     this.backdrop.classList.remove('active');
     this.container.classList.remove('open');
+    this.container.setAttribute('aria-hidden', 'true');
     this.options.onClose();
+    this.focusTrap.deactivate(true);
   }
 
   public toggle(depthResult?: DepthResult, fileName?: string): void {
@@ -139,7 +152,7 @@ export class DepthDebugModal {
             ${this.activeFileName ? `[${this.activeFileName}] • ` : ''}Depth Anything V2 • 1.0 = White (Closest / Extruded) • 0.0 = Black (Furthest)
           </span>
         </div>
-        <button class="depth-modal-close-btn" aria-label="Close Depth Inspector (Esc)" title="Close (Esc)">
+        <button type="button" class="depth-modal-close-btn" aria-label="Close Depth Inspector (Esc)" title="Close (Esc)">
           ${ICONS.close}
         </button>
       </div>
@@ -147,7 +160,7 @@ export class DepthDebugModal {
       <div class="depth-modal-body">
         ${depth ? `
           <div class="depth-canvas-frame">
-            <canvas id="depth-inspector-canvas" class="depth-inspector-canvas"></canvas>
+            <canvas id="depth-inspector-canvas" class="depth-inspector-canvas" role="img" aria-label="2D grayscale monocular depth map preview for ${this.activeFileName}"></canvas>
           </div>
 
           <!-- Telemetry Stats Panel -->
@@ -182,11 +195,11 @@ export class DepthDebugModal {
             </label>
 
             <div class="depth-actions-group">
-              <button id="btn-save-depth-png" class="btn-depth-action" title="Save Depth Map as PNG">
+              <button type="button" id="btn-save-depth-png" class="btn-depth-action" title="Save Depth Map as PNG">
                 ${ICONS.sparkles}
                 <span>Export PNG</span>
               </button>
-              <button id="btn-close-depth-modal" class="btn-depth-action primary" title="Done (Esc)">
+              <button type="button" id="btn-close-depth-modal" class="btn-depth-action primary" title="Done (Esc)">
                 Done
               </button>
             </div>

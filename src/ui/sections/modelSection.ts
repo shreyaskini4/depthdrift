@@ -5,6 +5,13 @@
  * quiet graphite surfaces, tabular-nums status readout).
  */
 
+import {
+  getBackendHelpText,
+  getBackendLabel,
+  getOfflineStatusNote,
+  modelState,
+  type ModelStateSnapshot,
+} from '@/depth';
 import type { DepthCacheStatus, DepthModelId } from '@/types';
 import { ICONS } from '../icons';
 
@@ -13,6 +20,8 @@ export interface ModelSectionOptions {
   onModelChange: (modelId: DepthModelId) => void;
   onClearCache?: () => Promise<void>;
   onGetCacheStatus?: () => Promise<DepthCacheStatus>;
+  onRetryModel?: () => void;
+  onUseProceduralFallback?: () => void;
 }
 
 const MODEL_NOTES: Record<DepthModelId, string> = {
@@ -25,6 +34,7 @@ export class ModelSection {
   private modelId: DepthModelId;
   private options: ModelSectionOptions;
   private clearFeedbackTimer: number | null = null;
+  private unsubscribeModelState: (() => void) | null = null;
 
   constructor(options: ModelSectionOptions) {
     this.options = options;
@@ -39,7 +49,7 @@ export class ModelSection {
 
         <div class="setting-item">
           <span class="setting-subhead" id="label-depth-model">Model variant</span>
-          <div class="quality-segmented-control" role="radiogroup" aria-labelledby="label-depth-model">
+          <div class="quality-segmented-control" role="radiogroup" aria-labelledby="label-depth-model" aria-describedby="model-variant-note">
             <button
               type="button"
               class="quality-seg-btn model-seg-btn ${modelId === 'v2-small' ? 'active' : ''}"
@@ -64,6 +74,13 @@ export class ModelSection {
           <span class="quality-note" id="model-variant-note">
             ${MODEL_NOTES[modelId]}
           </span>
+        </div>
+
+        <div class="setting-item">
+          <span class="setting-subhead">Model &amp; backend status</span>
+          <div class="model-state-card" id="model-state-card">
+            ${this.renderModelStateCard(modelState.getSnapshot())}
+          </div>
         </div>
 
         <div class="setting-item action-item">
@@ -116,6 +133,7 @@ export class ModelSection {
       this.setFeedback('Clearing...');
       try {
         await this.options.onClearCache();
+        modelState.setHasCachedModel(false);
         this.setFeedback('Cache cleared', 2600);
       } catch {
         this.setFeedback('Clear failed', 2600);
@@ -125,7 +143,132 @@ export class ModelSection {
       }
     });
 
+    this.bindStateCardActions();
+
+    this.unsubscribeModelState?.();
+    this.unsubscribeModelState = modelState.subscribe((snap) => {
+      this.updateStateCard(snap);
+    });
+
     void this.refreshStatus();
+  }
+
+  public dispose(): void {
+    this.unsubscribeModelState?.();
+    this.unsubscribeModelState = null;
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  private getStateDisplay(snap: ModelStateSnapshot): { icon: string; label: string } {
+    switch (snap.state) {
+      case 'downloading':
+        return { icon: ICONS.download, label: `Downloading (${snap.progress}%)` };
+      case 'initializing':
+        return { icon: ICONS.loader, label: 'Initializing' };
+      case 'inferring':
+        return { icon: ICONS.loader, label: `Estimating depth (${snap.progress}%)` };
+      case 'ready':
+        return {
+          icon: ICONS.check,
+          label: snap.fromCache || snap.hasCachedModel ? 'Ready (Cached)' : 'Ready',
+        };
+      case 'error':
+        return { icon: ICONS.alert, label: snap.error?.title || 'Error' };
+      case 'idle':
+      default:
+        return { icon: ICONS.layers, label: 'Idle' };
+    }
+  }
+
+  private renderModelStateCard(snap: ModelStateSnapshot): string {
+    const { icon, label } = this.getStateDisplay(snap);
+    const backendLabel = getBackendLabel(snap.backend);
+    const backendHelp = getBackendHelpText(snap.backend);
+    const offlineNote = getOfflineStatusNote(snap);
+    const showProgress =
+      snap.state === 'downloading' || snap.state === 'initializing' || snap.state === 'inferring';
+    const indeterminate = snap.state === 'initializing';
+    const pct = Math.min(100, Math.max(0, Math.round(snap.progress)));
+
+    return `
+      <div class="model-state-header">
+        <span class="model-state-badge state-${snap.state}">
+          ${icon}
+          <span>${this.escapeHtml(label)}</span>
+        </span>
+        <span
+          class="model-backend-pill backend-${snap.backend}"
+          title="${this.escapeHtml(backendHelp)}"
+        >
+          ${this.escapeHtml(backendLabel)}
+        </span>
+      </div>
+
+      ${showProgress ? `
+        <div
+          class="progress-track ${indeterminate ? 'indeterminate' : ''}"
+          role="progressbar"
+          aria-valuenow="${pct}"
+          aria-valuemin="0"
+          aria-valuemax="100"
+          aria-label="${this.escapeHtml(label)}"
+        >
+          <div class="progress-fill" style="width: ${pct}%;"></div>
+        </div>
+      ` : ''}
+
+      <div class="model-state-help">${this.escapeHtml(backendHelp)}</div>
+      <div class="model-state-offline ${snap.isOffline && !snap.hasCachedModel ? 'is-warning' : ''}">
+        ${snap.isOffline ? ICONS.wifiOff : ICONS.info}
+        <span>${this.escapeHtml(offlineNote)}</span>
+      </div>
+
+      ${snap.state === 'error' && snap.error ? `
+        <div class="model-state-error-box" role="alert">
+          <div class="model-state-error-msg">${this.escapeHtml(snap.error.message)}</div>
+          <div class="model-state-error-hint">${this.escapeHtml(snap.error.actionHint)}</div>
+          <div class="model-state-actions">
+            <button type="button" class="btn-drawer-action btn-xs" id="btn-model-retry">
+              ${ICONS.refresh}
+              <span>Retry</span>
+            </button>
+            <button type="button" class="btn-drawer-action btn-xs" id="btn-model-fallback">
+              <span>Use approximate depth</span>
+            </button>
+          </div>
+        </div>
+      ` : snap.isOffline && !snap.hasCachedModel ? `
+        <div class="model-state-actions">
+          <button type="button" class="btn-drawer-action btn-xs" id="btn-model-retry">
+            ${ICONS.refresh}
+            <span>Retry</span>
+          </button>
+        </div>
+      ` : ''}
+    `;
+  }
+
+  private updateStateCard(snap: ModelStateSnapshot): void {
+    const card = this.root?.querySelector('#model-state-card');
+    if (!card) return;
+    card.innerHTML = this.renderModelStateCard(snap);
+    this.bindStateCardActions();
+  }
+
+  private bindStateCardActions(): void {
+    this.root?.querySelector('#btn-model-retry')?.addEventListener('click', () => {
+      this.options.onRetryModel?.();
+    });
+    this.root?.querySelector('#btn-model-fallback')?.addEventListener('click', () => {
+      this.options.onUseProceduralFallback?.();
+    });
   }
 
   public syncModelId(modelId: DepthModelId): void {

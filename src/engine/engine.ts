@@ -226,6 +226,9 @@ export class ThreeParticleEngine implements ParticleEngine {
   // Render timing & caching
   private startMs: number = typeof performance !== 'undefined' ? performance.now() : Date.now();
   private lastTime: number = -1;
+  private paused: boolean = false;
+  private pausedAtMs: number = 0;
+  private accumulatedPauseMs: number = 0;
   private latestRenderState: EngineRenderState | null = null;
   private tempVec = new THREE.Vector3();
   private tempRay = new THREE.Ray();
@@ -1629,13 +1632,37 @@ export class ThreeParticleEngine implements ParticleEngine {
     this.camera.updateMatrixWorld();
   }
 
+  public setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (paused) {
+      this.paused = true;
+      this.pausedAtMs = now;
+    } else {
+      this.paused = false;
+      if (this.pausedAtMs > 0) {
+        this.accumulatedPauseMs += Math.max(0, now - this.pausedAtMs);
+      }
+      this.pausedAtMs = 0;
+    }
+  }
+
+  public isPaused(): boolean {
+    return this.paused;
+  }
+
   public render(_t?: number): EngineRenderState {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (this.startMs === 0) {
       this.startMs = now;
     }
-    const tSec = (now - this.startMs) / 1000;
-    const dt = this.lastTime >= 0 ? Math.max(0.001, Math.min(0.2, tSec - this.lastTime)) : 0.016;
+    const effectiveNow = this.paused && this.pausedAtMs > 0 ? this.pausedAtMs : now;
+    const tSec = Math.max(0, (effectiveNow - this.startMs - this.accumulatedPauseMs) / 1000);
+    const dt = this.paused
+      ? 0
+      : this.lastTime >= 0
+        ? Math.max(0.001, Math.min(0.2, tSec - this.lastTime))
+        : 0.016;
     this.lastTime = tSec;
 
     // 1. Velocity decay

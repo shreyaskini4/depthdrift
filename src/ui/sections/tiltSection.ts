@@ -3,9 +3,33 @@
  * Follows darkroom tokens (sentence case, 40px tap target, :focus-visible, 1px --line).
  */
 
+const TILT_PREFERENCE_STORAGE_KEY = 'drift:tilt-preference:v1';
+
 type DeviceOrientationWithPermission = typeof DeviceOrientationEvent & {
   requestPermission?: () => Promise<'granted' | 'denied'>;
 };
+
+export function loadTiltPreference(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  try {
+    return localStorage.getItem(TILT_PREFERENCE_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function saveTiltPreference(enabled: boolean): void {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    if (enabled) {
+      localStorage.setItem(TILT_PREFERENCE_STORAGE_KEY, 'true');
+    } else {
+      localStorage.removeItem(TILT_PREFERENCE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota or privacy mode errors
+  }
+}
 
 function hasOrientationApi(): boolean {
   return typeof window !== 'undefined' && 'DeviceOrientationEvent' in window;
@@ -19,19 +43,25 @@ function isTouchOrCoarseDevice(): boolean {
   return coarse || touchPoints;
 }
 
-function getDefaultDescription(): string {
+function getTiltDescription(tiltToLook: boolean): string {
   if (!hasOrientationApi()) {
     return 'Orientation sensor unavailable in this browser';
   }
-  if (!isTouchOrCoarseDevice()) {
-    return 'No motion sensor detected on desktop — toggle ready for testing';
+  if (tiltToLook) {
+    return 'Tilt sensor active — toggle off to stop';
   }
-  return 'Tilts camera gently as you move your device';
+  if (loadTiltPreference()) {
+    return 'Previously enabled — toggle on to resume (asks for sensor permission)';
+  }
+  if (!isTouchOrCoarseDevice()) {
+    return 'No motion sensor detected on desktop — enabling asks for sensor permission if supported';
+  }
+  return 'Tilts camera gently as you move your device (asks for sensor permission)';
 }
 
 export function renderTiltSection(tiltToLook: boolean): string {
   const supported = hasOrientationApi();
-  const description = getDefaultDescription();
+  const description = getTiltDescription(tiltToLook);
 
   return `
         <!-- Section: Tilt -->
@@ -47,6 +77,7 @@ export function renderTiltSection(tiltToLook: boolean): string {
               <input
                 type="checkbox"
                 id="toggle-tilt-to-look"
+                aria-describedby="tilt-status-note"
                 ${tiltToLook ? 'checked' : ''}
                 ${supported ? '' : 'disabled'}
               />
@@ -62,6 +93,10 @@ export function syncTiltSection(container: HTMLElement, tiltToLook: boolean): vo
   if (check) {
     check.checked = !!tiltToLook;
   }
+  const noteEl = container.querySelector<HTMLElement>('#tilt-status-note');
+  if (noteEl && !noteEl.dataset.permissionDenied) {
+    noteEl.textContent = getTiltDescription(!!tiltToLook);
+  }
 }
 
 export function bindTiltSection(
@@ -74,9 +109,14 @@ export function bindTiltSection(
   if (!check) return;
 
   check.addEventListener('change', () => {
+    if (noteEl) {
+      delete noteEl.dataset.permissionDenied;
+    }
+
     if (!check.checked) {
+      saveTiltPreference(false);
       if (noteEl) {
-        noteEl.textContent = getDefaultDescription();
+        noteEl.textContent = getTiltDescription(false);
       }
       onTiltToLookChange(false);
       return;
@@ -92,30 +132,38 @@ export function bindTiltSection(
       requestPermission()
         .then((result) => {
           if (result === 'granted') {
+            saveTiltPreference(true);
             if (noteEl) {
-              noteEl.textContent = getDefaultDescription();
+              noteEl.textContent = getTiltDescription(true);
             }
             onTiltToLookChange(true);
           } else {
             check.checked = false;
+            saveTiltPreference(false);
             if (noteEl) {
-              noteEl.textContent = 'Motion permission denied in browser settings';
+              noteEl.dataset.permissionDenied = 'true';
+              noteEl.textContent =
+                'Motion permission denied. Allow motion access in your browser site settings and try again.';
             }
-            onShowToast?.('Orientation permission denied');
+            onShowToast?.('Orientation permission denied — check browser site settings');
             onTiltToLookChange(false);
           }
         })
         .catch(() => {
           check.checked = false;
+          saveTiltPreference(false);
           if (noteEl) {
-            noteEl.textContent = 'Motion permission denied in browser settings';
+            noteEl.dataset.permissionDenied = 'true';
+            noteEl.textContent =
+              'Motion permission denied. Allow motion access in your browser site settings and try again.';
           }
-          onShowToast?.('Orientation permission denied');
+          onShowToast?.('Orientation permission denied — check browser site settings');
           onTiltToLookChange(false);
         });
     } else {
+      saveTiltPreference(true);
       if (noteEl) {
-        noteEl.textContent = getDefaultDescription();
+        noteEl.textContent = getTiltDescription(true);
       }
       onTiltToLookChange(true);
     }

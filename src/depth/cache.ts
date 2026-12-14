@@ -14,6 +14,7 @@ export interface DownloadProgress {
   loaded: number;
   total: number;
   percent: number;
+  fromCache?: boolean;
 }
 
 export const MODEL_CACHE_VERSION = 'v2';
@@ -204,7 +205,12 @@ export class ModelCacheManager {
           if (cachedResponse) {
             const buffer = await cachedResponse.arrayBuffer();
             if (onProgress) {
-              onProgress({ loaded: buffer.byteLength, total: buffer.byteLength, percent: 100 });
+              onProgress({
+                loaded: buffer.byteLength,
+                total: buffer.byteLength,
+                percent: 100,
+                fromCache: true,
+              });
             }
             return buffer;
           }

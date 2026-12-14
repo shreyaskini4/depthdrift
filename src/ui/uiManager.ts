@@ -4,6 +4,8 @@
  */
 
 import type { AudioEngineState } from '@/audio';
+import { modelState, type ModelErrorInfo, type ModelStateSnapshot } from '@/depth';
+import { formatParticleCountShort, QUALITY_LABELS, stepDownQualitySettings } from '@/engine';
 import type {
   AppState,
   AudioFrameData,
@@ -11,6 +13,7 @@ import type {
   AudioSourceType,
   ColorMode,
   DepthCacheStatus,
+  DepthProgressEvent,
   DepthResult,
   ImageItem,
   Look,
@@ -19,12 +22,21 @@ import type {
   ParticleEngine,
   ParticleSettings,
 } from '@/types';
+import { announce, initAnnouncer } from './accessibility';
 import { CreditsModal } from './creditsModal';
 import { DepthDebugModal } from './depthDebugModal';
-import { generateAllDemoArt } from './demoArt';
+import { DEMO_PRESETS } from './demoArt';
 import { FloatingControls } from './floatingControls';
 import { LiveSourcePanel, type LiveSourceKind } from './liveSourcePanel';
 import { LoadingOverlay } from './loadingOverlay';
+import { OnboardingTour } from './onboardingTour';
+import { PerformanceIndicator } from './performanceIndicator';
+import {
+  type DeviceQualityCap,
+  type GuidedPreset,
+  PresetsBar,
+  type PresetSettings,
+} from './presetsBar';
 import { ReframeModal, type ReframeResult } from './reframeModal';
 import { SettingsDrawer } from './settingsDrawer';
 import { TitleScreen } from './titleScreen';
@@ -36,7 +48,7 @@ export interface UIManagerCallbacks {
   onColorModeChange: (colorMode: ColorMode) => void;
   onOverlayToggle: (overlay: OverlayName) => void;
   onSettingsChange: (settings: Partial<ParticleSettings>) => void;
-  onImagesAdded: (files: File[]) => void;
+  onImagesAdded: (files: File[], options?: { skipReframe?: boolean }) => void;
   onSelectImage: (index: number) => void;
   onNextImage: () => void;
   onPrevImage: () => void;
@@ -47,6 +59,7 @@ export interface UIManagerCallbacks {
   onUseProceduralFallback: () => void;
   onToggleDepthView?: () => void;
   onToggleHandTool?: () => void;
+  onTogglePause?: () => void;
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onZoomReset?: () => void;
@@ -68,11 +81,14 @@ export interface UIManagerCallbacks {
   onLiveSourceClosed?: () => void;
   onLiveMirrorChange?: (mirrored: boolean) => void;
   onFreezeFrame?: (canvas: HTMLCanvasElement) => void;
+  onSelectPreset?: (settings: PresetSettings, preset: GuidedPreset) => void;
+  getDeviceQualityCap?: () => DeviceQualityCap;
 }
 
 export class UIManager {
   private titleScreen: TitleScreen;
   private topBar: TopBar;
+  private presetsBar: PresetsBar;
   private floatingControls: FloatingControls;
   private settingsDrawer: SettingsDrawer;
   private loadingOverlay: LoadingOverlay;
@@ -80,7 +96,9 @@ export class UIManager {
   private depthDebugModal: DepthDebugModal;
   private reframeModal: ReframeModal;
   private telemetryBadge: TelemetryBadge;
+  private performanceIndicator!: PerformanceIndicator;
   private liveSourcePanel: LiveSourcePanel;
+  private onboardingTour: OnboardingTour;
 
   private state: AppState;
   private callbacks: UIManagerCallbacks;
@@ -95,10 +113,12 @@ export class UIManager {
   private toastTimer: number | null = null;
   private isRecordingActive: boolean = false;
   private isSavingRecording: boolean = false;
+  private lastAnnouncedModelState: string = '';
 
   constructor(initialState: AppState, callbacks: UIManagerCallbacks) {
     this.state = initialState;
     this.callbacks = callbacks;
+    initAnnouncer();
 
     const header = document.getElementById('app-header') || document.body;
     const main = document.getElementById('app-main') || document.body;
@@ -129,6 +149,15 @@ export class UIManager {
       },
     });
 
+    // 1b. Guided Presets Bar (visible when an image or live source is active)
+    this.presetsBar = new PresetsBar(header, {
+      onSelectPreset: (settings, preset) => {
+        this.revealChrome();
+        this.callbacks.onSelectPreset?.(settings, preset);
+      },
+      getDeviceQualityCap: this.callbacks.getDeviceQualityCap,
+    });
+
     // 2. Title Screen & Drop Zone
     this.titleScreen = new TitleScreen(main, {
       onFilesSelected: (files) => {
@@ -137,14 +166,14 @@ export class UIManager {
       },
       onDemoArtRequested: async () => {
         this.titleScreen.hide();
-        this.showLoading('inferring', 25, 'Generating artistic procedural demo canvases...');
+        this.showLoading('inferring', 25, 'Generating demo image...');
         try {
-          const files = await generateAllDemoArt();
+          const demoFile = await DEMO_PRESETS[0].generate();
           this.hideLoading();
-          this.callbacks.onImagesAdded(files);
+          this.callbacks.onImagesAdded([demoFile], { skipReframe: true });
         } catch (err) {
           console.error('[UIManager] Failed to generate demo art:', err);
-          this.showError('Could not generate demo artwork canvas.');
+          this.showError('Could not generate demo image.');
         }
       },
       onWebcamRequested: () => {
@@ -161,6 +190,8 @@ export class UIManager {
       onError: (msg) => {
         this.showToast(msg, 4500);
       },
+      onRetryModel: () => this.callbacks.onRetryModel(),
+      onUseProceduralFallback: () => this.callbacks.onUseProceduralFallback(),
     });
 
     // 3. Floating Bottom Controls
@@ -176,6 +207,7 @@ export class UIManager {
       },
       onToggleRecordVideo: () => this.callbacks.onToggleRecordVideo(),
       onToggleHandTool: () => this.callbacks.onToggleHandTool?.(),
+      onTogglePause: () => this.callbacks.onTogglePause?.(),
       onZoomIn: () => this.callbacks.onZoomIn?.(),
       onZoomOut: () => this.callbacks.onZoomOut?.(),
       onZoomReset: () => this.callbacks.onZoomReset?.(),
@@ -217,8 +249,13 @@ export class UIManager {
       onClearCachedModels: () =>
         this.callbacks.onClearCachedModels ? this.callbacks.onClearCachedModels() : Promise.resolve(),
       onGetCacheStatus: this.callbacks.onGetCacheStatus,
+      onRetryModel: () => this.callbacks.onRetryModel(),
+      onUseProceduralFallback: () => this.callbacks.onUseProceduralFallback(),
       onClickToFocusChange: (active) => this.callbacks.onClickToFocusChange?.(active),
       onShowToast: (msg) => this.showToast(msg),
+      onReplayTour: () => this.replayOnboardingTour(),
+      isPerfIndicatorVisible: () => this.performanceIndicator?.isVisible() ?? true,
+      onTogglePerfIndicator: (visible) => this.performanceIndicator?.setVisible(visible),
     });
 
     // 5. Loading & Error Overlay
@@ -248,10 +285,31 @@ export class UIManager {
     this.telemetryBadge = new TelemetryBadge(uiLayer);
     this.telemetryBadge.setDebug(!!this.state.settings.debug);
 
+    // 8a. Toggleable FPS & Quality Performance Indicator
+    this.performanceIndicator = new PerformanceIndicator(uiLayer, {
+      initialQuality: this.state.settings.quality,
+      canReduceQuality: () => stepDownQualitySettings(this.state.settings) !== null,
+      onReduceQuality: () => {
+        const next = stepDownQualitySettings(this.state.settings);
+        if (next) {
+          this.callbacks.onSettingsChange(next);
+          const qLabel = QUALITY_LABELS[next.quality ?? this.state.settings.quality];
+          const countLabel = formatParticleCountShort(
+            next.particleCount ?? this.state.settings.particleCount
+          );
+          this.showToast(`Quality reduced to ${qLabel} · ${countLabel}`, 2800);
+        }
+      },
+      onVisibilityChange: (visible) => {
+        this.settingsDrawer.syncPerfIndicatorToggle(visible);
+      },
+    });
+
     // 8b. Live Source Panel (Webcam & Video file)
     this.liveSourcePanel = new LiveSourcePanel(uiLayer, {
       onLiveVideoReady: (video, kind, mirrored) => {
         this.titleScreen.hide();
+        this.presetsBar.setVisible(true);
         this.revealChrome();
         this.floatingControls.syncLiveSourceState();
         this.callbacks.onLiveVideoReady?.(video, kind, mirrored);
@@ -259,6 +317,7 @@ export class UIManager {
       onLiveSourceClosed: () => {
         this.floatingControls.syncLiveSourceState();
         this.callbacks.onLiveSourceClosed?.();
+        this.presetsBar.setVisible(this.state.images.length > 0);
         if (this.state.images.length === 0) {
           this.titleScreen.show();
         }
@@ -291,6 +350,12 @@ export class UIManager {
       '<span class="offline-banner-dot" aria-hidden="true"></span><span>Offline — cached canvas and local depth remain available</span>';
     uiLayer.appendChild(this.offlineBannerEl);
     this.setupNetworkListeners();
+
+    // 11. Guided First-Run Onboarding Tour
+    this.onboardingTour = new OnboardingTour(uiLayer, {
+      onDismiss: () => this.resetActivityTimer(),
+      onComplete: () => this.resetActivityTimer(),
+    });
 
     // Initial state reflection
     this.update(initialState);
@@ -349,8 +414,8 @@ export class UIManager {
   }
 
   public hideChrome(): void {
-    // Guard: NEVER hide chrome while any modal, drawer, or popover is open
-    if (this.isAnyOverlayOrModalOpen()) {
+    // Guard: NEVER hide chrome while any modal, drawer, popover, or onboarding tour is open
+    if (this.isAnyOverlayOrModalOpen() || this.onboardingTour?.isActive()) {
       return;
     }
 
@@ -375,7 +440,7 @@ export class UIManager {
       this.inactivityTimer = null;
     }
 
-    if (this.isAnyOverlayOrModalOpen()) {
+    if (this.isAnyOverlayOrModalOpen() || this.onboardingTour?.isActive()) {
       if (this.isChromeHidden) {
         this.revealChrome();
       }
@@ -540,6 +605,13 @@ export class UIManager {
     liveDepthMode?: string;
   }): void {
     this.telemetryBadge.update(data);
+    const isActiveAndUnpaused =
+      typeof document !== 'undefined' &&
+      !document.hidden &&
+      !this.state.isLoading &&
+      !this.titleScreen.isOpen() &&
+      (this.state.images.length > 0 || this.liveSourcePanel.isActive());
+    this.performanceIndicator.update(data.fps, this.state.settings.quality, isActiveAndUnpaused);
     if (data.dpr) {
       this.topBar.setDpr(data.dpr);
     }
@@ -573,9 +645,17 @@ export class UIManager {
   }
 
   private setupNetworkListeners(): void {
-    const syncNetworkState = () => {
+    const syncNetworkState = (snap?: ModelStateSnapshot) => {
+      const currentSnap = snap ?? modelState.getSnapshot();
       const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+      modelState.setOffline(offline);
       this.offlineBannerEl.classList.toggle('visible', offline);
+      const textSpan = this.offlineBannerEl.querySelector('span:last-child');
+      if (textSpan) {
+        textSpan.textContent = currentSnap.hasCachedModel
+          ? 'Offline — cached model and local depth remain available'
+          : 'Offline — no cached model; approximate local depth remains available';
+      }
       if (offline) {
         this.wasOffline = true;
       } else if (this.wasOffline) {
@@ -584,8 +664,39 @@ export class UIManager {
       }
     };
 
-    window.addEventListener('online', syncNetworkState);
-    window.addEventListener('offline', syncNetworkState);
+    window.addEventListener('online', () => syncNetworkState());
+    window.addEventListener('offline', () => syncNetworkState());
+    modelState.subscribe((snap) => {
+      this.offlineBannerEl.classList.toggle('visible', snap.isOffline);
+      const textSpan = this.offlineBannerEl.querySelector('span:last-child');
+      if (textSpan) {
+        textSpan.textContent = snap.hasCachedModel
+          ? 'Offline — cached model and local depth remain available'
+          : 'Offline — no cached model; approximate local depth remains available';
+      }
+      if (snap.backend !== 'unknown') {
+        const mode: 'MODEL' | 'HEURISTIC' = snap.backend === 'heuristic' ? 'HEURISTIC' : 'MODEL';
+        const prov = snap.backend === 'heuristic' ? 'PROCEDURAL' : snap.backend.toUpperCase();
+        this.setDepthMode(mode, prov);
+      }
+      const stateKey = `${snap.state}:${snap.backend}:${snap.error?.title ?? ''}`;
+      if (stateKey !== this.lastAnnouncedModelState) {
+        this.lastAnnouncedModelState = stateKey;
+        if (snap.state === 'error' && snap.error) {
+          announce(`Depth model error: ${snap.error.title}. ${snap.error.message}`, 'assertive');
+        } else if (snap.state === 'downloading') {
+          announce('Downloading depth model.');
+        } else if (snap.state === 'initializing') {
+          announce('Initializing depth model.');
+        } else if (snap.state === 'ready') {
+          announce(
+            snap.backend === 'heuristic'
+              ? 'Depth model ready using approximate local depth.'
+              : 'Depth model ready.'
+          );
+        }
+      }
+    });
     syncNetworkState();
   }
 
@@ -639,6 +750,10 @@ export class UIManager {
       this.titleScreen.hide();
       closedAny = true;
     }
+    if (!closedAny && this.onboardingTour.isActive()) {
+      this.onboardingTour.skip();
+      closedAny = true;
+    }
     if (closedAny) {
       this.resetActivityTimer();
     }
@@ -647,6 +762,15 @@ export class UIManager {
 
   public setHandToolActive(active: boolean): void {
     this.floatingControls.setHandToolActive(active);
+  }
+
+  public setPausedState(paused: boolean): void {
+    this.floatingControls.setPausedState(paused);
+    announce(paused ? 'Particles paused.' : 'Particles resumed.');
+  }
+
+  public announceStatus(message: string, priority: 'polite' | 'assertive' = 'polite'): void {
+    announce(message, priority);
   }
 
   public syncAudioState(): void {
@@ -661,20 +785,40 @@ export class UIManager {
     this.floatingControls.setZoom(zoom);
   }
 
-  public showLoading(stage: string, progress: number, message?: string): void {
+  public showLoading(
+    stage: string,
+    progress: number,
+    detail?: string | DepthProgressEvent
+  ): void {
     // Do not obscure the TitleScreen during background startup model warm-up
     if (this.state.images.length === 0 && this.titleScreen.isOpen()) {
       return;
     }
-    this.loadingOverlay.showProgress(stage, progress, message);
+
+    this.loadingOverlay.showProgress(stage, progress, detail, modelState.getSnapshot().backend);
+    this.onboardingTour?.refreshPosition();
   }
 
-  public showError(message: string): void {
+  public notifyModelReady(event?: DepthProgressEvent): void {
+    if (event?.fromCache) {
+      this.showToast('Loaded from cache', 2500);
+    }
+  }
+
+  public showError(message: string | ModelErrorInfo): void {
+    const errText =
+      typeof message === 'string' ? message : `${message.title}: ${message.message}`;
+    announce(errText, 'assertive');
+    if (this.state.images.length === 0 && this.titleScreen.isOpen()) {
+      this.loadingOverlay.hide();
+      return;
+    }
     this.loadingOverlay.showError(message);
   }
 
   public hideLoading(): void {
     this.loadingOverlay.hide();
+    this.onboardingTour?.refreshPosition();
   }
 
   public update(newState: Partial<AppState>): void {
@@ -688,13 +832,15 @@ export class UIManager {
       this.titleScreen.show();
     }
 
-    // Top Bar
+    // Top Bar & Presets Bar
+    const showTopBarLoading = this.state.isLoading && (hasImages || !this.titleScreen.isOpen());
     this.topBar.update(
       this.state.images,
       this.state.currentIndex,
-      this.state.isLoading,
+      showTopBarLoading,
       this.state.loadingMessage
     );
+    this.presetsBar.setVisible(hasImages || this.liveSourcePanel.isActive());
 
     // Floating Controls
     this.floatingControls.update(
@@ -705,6 +851,7 @@ export class UIManager {
 
     // Settings Drawer
     this.settingsDrawer.updateSettings(this.state.settings);
+    this.performanceIndicator.setQuality(this.state.settings.quality);
 
     // Telemetry Badge Debug Visibility
     this.telemetryBadge.setDebug(!!this.state.settings.debug);
@@ -744,5 +891,28 @@ export class UIManager {
     this.state.currentIndex = currentIndex;
     this.titleScreen.setHasExistingImages(images.length > 0);
     this.topBar.update(images, currentIndex, this.state.isLoading, this.state.loadingMessage);
+    this.presetsBar.setVisible(images.length > 0 || this.liveSourcePanel.isActive());
+    this.onboardingTour?.refreshPosition();
+  }
+
+  public markPresetCustom(): void {
+    this.presetsBar.setCustom();
+  }
+
+  public notifyOnboardingImageSelected(alreadyHasDepth: boolean = false): void {
+    this.onboardingTour.notifyImageSelectedOrAdded(alreadyHasDepth);
+  }
+
+  public notifyOnboardingDepthCompleted(): void {
+    this.onboardingTour.notifyDepthCompleted();
+  }
+
+  public notifyOnboardingModeChanged(): void {
+    this.onboardingTour.notifyModeChanged();
+  }
+
+  public replayOnboardingTour(): void {
+    this.revealChrome();
+    this.onboardingTour.replay();
   }
 }

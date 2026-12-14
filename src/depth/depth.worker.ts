@@ -109,8 +109,12 @@ async function handleWorkerMessage(request: DepthWorkerRequest): Promise<void> {
       case 'INIT': {
         const preferWebGPU = options?.preferWebGPU ?? true;
         const pipeline = getOrCreatePipeline(preferWebGPU, resolvedModelId, modelUrl);
+        let lastModelName: string | undefined;
+        let lastFromCache = false;
 
         const onProgress = (prog: DepthProgressEvent) => {
+          if (prog.modelName) lastModelName = prog.modelName;
+          if (prog.fromCache) lastFromCache = true;
           const response: DepthWorkerResponse = {
             type: 'INIT_PROGRESS',
             id,
@@ -128,6 +132,9 @@ async function handleWorkerMessage(request: DepthWorkerRequest): Promise<void> {
           progress: {
             stage: 'ready',
             progress: 100,
+            modelName: lastModelName,
+            fromCache: lastFromCache,
+            provider: pipeline.provider,
             message: `Depth pipeline initialized (${pipeline.provider})`,
           },
         };
@@ -165,6 +172,7 @@ async function handleWorkerMessage(request: DepthWorkerRequest): Promise<void> {
             progress: {
               stage: 'inferring',
               progress: 50,
+              provider: pipeline.provider,
               message: 'Calculating monocular depth tensor...',
             },
           });

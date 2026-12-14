@@ -21,7 +21,7 @@ function clamp(v: number, min: number, max: number): number {
 function getPlainEnglishMicError(err: unknown): string {
   const name = err instanceof Error ? err.name : '';
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-    return 'Microphone access was blocked. Allow microphone permission in your browser to use mic input.';
+    return 'Microphone access was blocked. Allow microphone permission in your browser site settings and try again.';
   }
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
     return 'No microphone was found on this device.';

@@ -5,8 +5,15 @@
 
 import './style.css';
 import { AudioEngine } from './audio';
-import { createDepthEstimator, createSyntheticDepth, RealtimeDepthLoop } from './depth';
-import { createParticleEngine } from './engine';
+import {
+  classifyModelError,
+  createDepthEstimator,
+  createSyntheticDepth,
+  detectBrowserBackendCapability,
+  modelState,
+  RealtimeDepthLoop,
+} from './depth';
+import { createParticleEngine, getDeviceCapabilities } from './engine';
 import { exportSnapshot, VideoRecorder } from './export';
 import { OverlayRendererImpl } from './overlays';
 import type {
@@ -24,30 +31,28 @@ import {
   GestureController,
   type LiveSourceKind,
   loadCurrentSettingsLook,
+  prefersReducedMotion,
+  type PresetSettings,
+  renderUnsupportedGraphicsFallback,
   saveCurrentSettingsLook,
   TiltController,
   UIManager,
 } from './ui';
+import { saveTiltPreference } from './ui/sections/tiltSection';
 
-const isCoarse =
-  typeof window !== 'undefined' &&
-  typeof window.matchMedia === 'function' &&
-  window.matchMedia('(pointer: coarse)').matches;
-
-const defaultQuality: 'STANDARD' | 'HIGH' | 'ULTRA' = isCoarse
-  ? 'STANDARD'
-  : 'HIGH';
+const deviceCapabilities = getDeviceCapabilities();
+const reducedMotion = prefersReducedMotion();
 
 export const DEFAULT_SETTINGS: ParticleSettings = {
-  particleCount: isCoarse ? 200_000 : 450_000,
+  particleCount: deviceCapabilities.recommendedParticleCount,
   pointSize: 1.0,
   depthScale: 0.3,
   intensity: 1.35,
-  quality: defaultQuality,
-  noiseSpeed: 0.6,
+  quality: deviceCapabilities.recommendedQuality,
+  noiseSpeed: reducedMotion ? 0.15 : 0.6,
   noiseFrequency: 1.2,
-  noiseStrength: 0.8,
-  splashStrength: 1.5,
+  noiseStrength: reducedMotion ? 0.25 : 0.8,
+  splashStrength: reducedMotion ? 0.6 : 1.5,
   mode: 'DRIFT',
   colorMode: 'TRUE',
   overlays: {
@@ -162,6 +167,7 @@ class DriftApp {
   private animationFrameId: number | null = null;
   private useProceduralFallbackOnly: boolean = false;
   private clickToFocusActive: boolean = false;
+  private isApplyingPreset: boolean = false;
   private canvasResizeObserver: ResizeObserver | null = null;
   private settingsSaveTimer: number | null = null;
   private unsubscribeEngineChange: (() => void) | null = null;
@@ -179,8 +185,21 @@ class DriftApp {
       throw new Error('[Drift] Canvas elements not found in DOM.');
     }
 
+    if (!deviceCapabilities.supported) {
+      renderUnsupportedGraphicsFallback(deviceCapabilities);
+      return;
+    }
+
     // Initialize particle engine and overlay renderer once with the DOM canvas elements
-    this.particleEngine = createParticleEngine(this.particleCanvas, this.state.settings);
+    try {
+      this.particleEngine = createParticleEngine(this.particleCanvas, this.state.settings);
+    } catch (err) {
+      renderUnsupportedGraphicsFallback(
+        deviceCapabilities,
+        err instanceof Error ? err.message : undefined
+      );
+      return;
+    }
     window.driftEngine = this.particleEngine;
     window.__driftApp = this;
     this.overlayRenderer = new OverlayRendererImpl(this.overlayCanvas);
@@ -227,7 +246,7 @@ class DriftApp {
       onColorModeChange: (colorMode) => this.setColorMode(colorMode),
       onOverlayToggle: (overlay) => this.toggleOverlay(overlay),
       onSettingsChange: (settings) => this.updateSettings(settings),
-      onImagesAdded: (files) => this.addImages(files),
+      onImagesAdded: (files, options) => this.addImages(files, options),
       onSelectImage: (index) => this.selectImage(index),
       onNextImage: () => this.nextImage(),
       onPrevImage: () => this.prevImage(),
@@ -238,6 +257,7 @@ class DriftApp {
       onUseProceduralFallback: () => this.enableProceduralFallback(),
       onToggleDepthView: () => this.toggleDepthDebugView(),
       onToggleHandTool: () => this.gestureController.toggleHandTool(),
+      onTogglePause: () => this.togglePauseParticles(),
       onZoomIn: () => this.particleEngine.zoomAt(1.25, 0, 0),
       onZoomOut: () => this.particleEngine.zoomAt(0.8, 0, 0),
       onZoomReset: () => this.particleEngine.resetView(),
@@ -275,6 +295,11 @@ class DriftApp {
       onFreezeFrame: (canvas) => {
         void this.handleFreezeFrame(canvas);
       },
+      onSelectPreset: (settings) => this.applyPreset(settings),
+      getDeviceQualityCap: () => ({
+        maxQuality: DEFAULT_SETTINGS.quality,
+        maxParticleCount: DEFAULT_SETTINGS.particleCount,
+      }),
     });
 
     this.unsubscribeAudioChange = this.audioEngine.onChange((audioState) => {
@@ -313,7 +338,9 @@ class DriftApp {
         this.particleEngine.setTiltOffset(yawRad, pitchRad);
       },
     });
-    this.tiltController.setEnabled(!!this.state.settings.tiltToLook);
+    // Sensors/trackers are always off at startup until explicitly enabled in this session
+    this.state.settings.tiltToLook = false;
+    this.tiltController.setEnabled(false);
 
     this.setupWindowEvents();
     this.setupKeyboardEvents();
@@ -334,7 +361,17 @@ class DriftApp {
     this.handleResize();
     this.startAnimationLoop();
 
-    // Start background model download & initialization
+    // Sync initial model state & cache availability, then start background model download
+    modelState.setModelId(this.state.settings.modelId ?? 'v2-small');
+    modelState.setState({ backend: detectBrowserBackendCapability() });
+    void this.depthEstimator
+      .getCacheStatus()
+      .then((status) => {
+        modelState.setHasCachedModel(status.cachedCount > 0);
+      })
+      .catch(() => {
+        // ignore cache status probe error
+      });
     this.initDepthModel();
   }
 
@@ -438,6 +475,7 @@ class DriftApp {
       this.state.images.push(item);
       this.state.currentIndex = this.state.images.length - 1;
       this.uiManager.updateImages(this.state.images, this.state.currentIndex);
+      this.uiManager.notifyOnboardingImageSelected(false);
 
       // Close live panel (triggers handleLiveSourceClosed -> clearLiveSource & ExportPanel sync)
       this.uiManager.closeLiveSource();
@@ -498,30 +536,64 @@ class DriftApp {
     this.useProceduralFallbackOnly = false;
     this.state.error = null;
     this.state.isLoading = true;
-    this.state.loadingMessage = 'Downloading Depth Anything V2 Small...';
-    this.state.loadingProgress = 10;
+    this.state.loadingMessage = 'Preparing depth model...';
+    this.state.loadingProgress = 0;
+    modelState.setModelId(this.state.settings.modelId ?? 'v2-small');
+    modelState.transition('downloading', {
+      progress: 0,
+      loaded: undefined,
+      total: undefined,
+      error: null,
+      statusMessage: 'Preparing depth model...',
+    });
     this.uiManager.update({
       isLoading: true,
       error: null,
-      loadingProgress: 10,
-      loadingMessage: 'Downloading Depth Anything V2 Small (q8)...',
+      loadingProgress: 0,
+      loadingMessage: 'Preparing depth model...',
     });
 
+    let lastEvent: DepthProgressEvent | undefined;
     try {
       await this.depthEstimator.init((prog: DepthProgressEvent) => {
+        lastEvent = prog;
+        modelState.applyProgressEvent(prog);
         this.state.loadingProgress = prog.progress;
         this.state.loadingMessage = prog.message || `${prog.stage}...`;
-        this.uiManager.showLoading(prog.stage, prog.progress, prog.message);
+        if (prog.stage === 'ready') {
+          this.uiManager.notifyModelReady(prog);
+        } else {
+          this.uiManager.showLoading(prog.stage, prog.progress, prog);
+        }
       });
 
       this.state.isLoading = false;
+      if (modelState.getSnapshot().state !== 'ready') {
+        modelState.transition('ready', { progress: 100 });
+      }
       this.uiManager.hideLoading();
+      this.uiManager.update({ isLoading: false });
+      if (lastEvent?.stage !== 'ready') {
+        this.uiManager.notifyModelReady(lastEvent);
+      }
+
+      // If an image is active and had no neural depth yet (e.g. after retry), process it now
+      const cur = this.getCurrentImage();
+      if (cur && (!cur.depthResult || cur.depthResult.source === 'heuristic')) {
+        void this.processImageDepth(cur);
+      }
     } catch (err: unknown) {
       console.warn('[Drift] Depth model init failed. Procedural fallback available:', err);
-      const msg = err instanceof Error ? err.message : 'Failed to download or compile ONNX depth model.';
+      const snap = modelState.getSnapshot();
+      const errorInfo = classifyModelError(err, {
+        isOffline: snap.isOffline,
+        hasCachedModel: snap.hasCachedModel,
+        stage: snap.state,
+      });
+      modelState.setError(errorInfo);
       this.state.isLoading = false;
-      this.state.error = msg;
-      this.uiManager.showError(msg);
+      this.state.error = errorInfo.message;
+      this.uiManager.showError(errorInfo);
     }
   }
 
@@ -532,6 +604,12 @@ class DriftApp {
     this.useProceduralFallbackOnly = true;
     this.state.error = null;
     this.state.isLoading = false;
+    modelState.transition('ready', {
+      backend: 'heuristic',
+      progress: 100,
+      error: null,
+      statusMessage: 'Approximate local depth active',
+    });
     this.uiManager.hideLoading();
     this.uiManager.setDepthMode('HEURISTIC', 'PROCEDURAL');
     console.warn('[Drift] Procedural heuristic fallback enabled. Depth mode: HEURISTIC');
@@ -548,7 +626,7 @@ class DriftApp {
   /**
    * Ingests up to 4 image files, presents the Reframe step, and enqueues them for depth processing.
    */
-  private async addImages(files: File[]): Promise<void> {
+  private async addImages(files: File[], options?: { skipReframe?: boolean }): Promise<void> {
     if (!files || files.length === 0) return;
 
     // Limit to max 4 images total
@@ -558,20 +636,28 @@ class DriftApp {
 
     const reframedItems: Array<{ file: File; imageBitmap: ImageBitmap; previewUrl: string }> = [];
 
-    for (let i = 0; i < toAdd.length; i++) {
-      const file = toAdd[i];
-      const reframed = await this.uiManager.reframeFile(file, {
-        index: i,
-        total: toAdd.length,
-      });
-      if (!reframed) {
-        break;
+    if (options?.skipReframe) {
+      for (const file of toAdd) {
+        const imageBitmap = await createImageBitmap(file);
+        const previewUrl = URL.createObjectURL(file);
+        reframedItems.push({ file, imageBitmap, previewUrl });
       }
-      reframedItems.push({
-        file,
-        imageBitmap: reframed.imageBitmap,
-        previewUrl: reframed.previewUrl,
-      });
+    } else {
+      for (let i = 0; i < toAdd.length; i++) {
+        const file = toAdd[i];
+        const reframed = await this.uiManager.reframeFile(file, {
+          index: i,
+          total: toAdd.length,
+        });
+        if (!reframed) {
+          break;
+        }
+        reframedItems.push({
+          file,
+          imageBitmap: reframed.imageBitmap,
+          previewUrl: reframed.previewUrl,
+        });
+      }
     }
 
     if (reframedItems.length === 0) {
@@ -608,6 +694,7 @@ class DriftApp {
     }
 
     this.uiManager.updateImages(this.state.images, this.state.currentIndex);
+    this.uiManager.notifyOnboardingImageSelected(false);
 
     // Process depth for added images
     for (let idx = startIndex; idx < this.state.images.length; idx++) {
@@ -623,6 +710,11 @@ class DriftApp {
     this.state.isLoading = true;
     this.state.loadingMessage = `Analyzing depth: ${item.fileName}`;
     this.state.loadingProgress = 30;
+    modelState.transition('inferring', {
+      progress: 30,
+      backend: this.useProceduralFallbackOnly ? 'heuristic' : modelState.getSnapshot().backend,
+      statusMessage: `Estimating depth for ${item.fileName}`,
+    });
     this.uiManager.update({
       isLoading: true,
       loadingProgress: 30,
@@ -649,9 +741,10 @@ class DriftApp {
         depthResult = await this.depthEstimator.estimateDepth(
           item.imageBitmap,
           (prog: DepthProgressEvent) => {
+            modelState.applyProgressEvent(prog);
             this.state.loadingProgress = prog.progress;
             this.state.loadingMessage = prog.message || 'Estimating depth...';
-            this.uiManager.showLoading('inferring', prog.progress, prog.message);
+            this.uiManager.showLoading(prog.stage, prog.progress, prog);
           }
         );
       }
@@ -662,6 +755,13 @@ class DriftApp {
       const isHeuristic = depthResult.source === 'heuristic' || this.useProceduralFallbackOnly;
       const depthMode: 'MODEL' | 'HEURISTIC' = isHeuristic ? 'HEURISTIC' : 'MODEL';
       const provider = depthResult.provider?.toUpperCase() || (isHeuristic ? 'PROCEDURAL' : 'WASM');
+      const resolvedBackend = isHeuristic ? 'heuristic' : (depthResult.provider ?? 'wasm');
+
+      modelState.transition('ready', {
+        backend: resolvedBackend,
+        progress: 100,
+        hasCachedModel: modelState.getSnapshot().hasCachedModel || !isHeuristic,
+      });
 
       console.log(`[Drift] Active Depth Pipeline: ${depthMode} (${provider}) for "${item.fileName}"`);
       this.uiManager.setDepthMode(depthMode, provider);
@@ -684,6 +784,12 @@ class DriftApp {
       item.depthResult = fallback;
       item.status = 'ready';
 
+      modelState.transition('ready', {
+        backend: 'heuristic',
+        progress: 100,
+        statusMessage: 'Approximate local depth active',
+      });
+
       console.warn('[Drift] Active Depth Pipeline: HEURISTIC (PROCEDURAL) fallback triggered');
       this.uiManager.setDepthMode('HEURISTIC', 'PROCEDURAL');
 
@@ -696,6 +802,9 @@ class DriftApp {
       this.state.isLoading = false;
       this.uiManager.hideLoading();
       this.uiManager.updateImages(this.state.images, this.state.currentIndex);
+      if (item.status === 'ready') {
+        this.uiManager.notifyOnboardingDepthCompleted();
+      }
     }
   }
 
@@ -716,6 +825,7 @@ class DriftApp {
     }
 
     this.uiManager.updateImages(this.state.images, index);
+    this.uiManager.notifyOnboardingImageSelected(!!item.depthResult);
   }
 
   /**
@@ -740,19 +850,44 @@ class DriftApp {
    * Changes motion mode.
    */
   public setMode(mode: ModeName): void {
+    const prevMode = this.state.settings.mode;
     this.state.settings.mode = mode;
     this.particleEngine.setMode(mode, 500);
+    if (!this.isApplyingPreset) {
+      this.uiManager.markPresetCustom();
+    }
     this.uiManager.update({ settings: this.state.settings });
     this.gestureController?.updateCursor();
+    if (prevMode !== mode) {
+      this.uiManager.notifyOnboardingModeChanged();
+      this.uiManager.announceStatus(`Mode changed to ${mode.toLowerCase()}.`);
+    }
   }
 
   /**
    * Changes color rendering palette.
    */
   public setColorMode(colorMode: ColorMode): void {
+    const prevColor = this.state.settings.colorMode;
     this.state.settings.colorMode = colorMode;
     this.particleEngine.setColorMode(colorMode);
+    if (!this.isApplyingPreset) {
+      this.uiManager.markPresetCustom();
+    }
     this.uiManager.update({ settings: this.state.settings });
+    if (prevColor !== colorMode) {
+      const label = colorMode === 'ON_WHITE' ? 'Paper' : colorMode.toLowerCase();
+      this.uiManager.announceStatus(`Palette changed to ${label}.`);
+    }
+  }
+
+  /**
+   * Toggles particle simulation pause/resume.
+   */
+  public togglePauseParticles(): void {
+    const nextPaused = !(this.particleEngine.isPaused?.() ?? false);
+    this.particleEngine.setPaused?.(nextPaused);
+    this.uiManager.setPausedState(nextPaused);
   }
 
   /**
@@ -778,6 +913,9 @@ class DriftApp {
       this.overlayRenderer.clearDrawPoints();
     }
 
+    if (!this.isApplyingPreset) {
+      this.uiManager.markPresetCustom();
+    }
     this.uiManager.update({ settings: this.state.settings });
     this.gestureController?.updateCursor();
   }
@@ -805,15 +943,25 @@ class DriftApp {
     }
 
     const prevModelId = this.state.settings.modelId ?? 'v2-small';
+    const prevQuality = this.state.settings.quality;
     const { overlays: _ov, depth: _dp, ...rest } = partial;
     Object.assign(this.state.settings, rest);
     this.particleEngine.setSettings(this.state.settings);
     this.tiltController?.setEnabled(!!this.state.settings.tiltToLook);
     this.state.settings.overlays = this.particleEngine.getSettings().overlays;
+    if (!this.isApplyingPreset) {
+      this.uiManager.markPresetCustom();
+    }
     this.uiManager.update({ settings: this.state.settings });
+
+    if (partial.quality && partial.quality !== prevQuality) {
+      this.uiManager.announceStatus(`Render quality set to ${partial.quality.toLowerCase()}.`);
+    }
 
     if (partial.modelId && partial.modelId !== prevModelId) {
       this.depthEstimator.setModelId(partial.modelId);
+      modelState.setModelId(partial.modelId);
+      modelState.reset();
       const current = this.getCurrentImage();
       if (current && !this.useProceduralFallbackOnly) {
         void this.processImageDepth(current);
@@ -824,12 +972,30 @@ class DriftApp {
   }
 
   /**
+   * Applies a guided preset's settings to the engine and syncs UI state.
+   */
+  public applyPreset(settings: PresetSettings): void {
+    this.isApplyingPreset = true;
+    try {
+      this.updateSettings(settings);
+      this.gestureController?.updateCursor();
+    } finally {
+      this.isApplyingPreset = false;
+    }
+  }
+
+  /**
    * Applies a Look preset or shared Look to the engine and syncs UI state.
    */
   public applyLook(look: Look, options: { animate?: boolean } = { animate: true }): void {
     this.particleEngine.applyLook(look, options);
     this.state.settings = this.particleEngine.getSettings();
-    this.tiltController?.setEnabled(!!this.state.settings.tiltToLook);
+    // Never let an imported/restored Look silently turn on device sensors
+    this.state.settings.tiltToLook = false;
+    this.tiltController?.setEnabled(false);
+    if (!this.isApplyingPreset) {
+      this.uiManager.markPresetCustom();
+    }
     this.uiManager.update({ settings: this.state.settings });
     this.gestureController?.updateCursor();
   }
@@ -861,11 +1027,15 @@ class DriftApp {
    */
   public resetSettings(): void {
     this.state.settings = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+    saveTiltPreference(false);
     this.particleEngine.setSettings(this.state.settings);
     this.tiltController?.setEnabled(!!this.state.settings.tiltToLook);
     this.state.settings.overlays = this.particleEngine.getSettings().overlays;
     this.particleEngine.setMode(this.state.settings.mode);
     this.particleEngine.setColorMode(this.state.settings.colorMode);
+    if (!this.isApplyingPreset) {
+      this.uiManager.markPresetCustom();
+    }
     this.uiManager.update({ settings: this.state.settings });
   }
 
@@ -913,15 +1083,41 @@ class DriftApp {
 
   private setupKeyboardEvents(): void {
     window.addEventListener('keydown', (e: KeyboardEvent) => {
-      // Ignore when focused in text inputs
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      const targetEl = e.target as HTMLElement | null;
+      // Ignore when focused in text inputs or selects
+      if (
+        targetEl instanceof HTMLInputElement ||
+        targetEl instanceof HTMLTextAreaElement ||
+        targetEl instanceof HTMLSelectElement ||
+        targetEl?.isContentEditable
+      ) {
         return;
       }
 
-      // Space: Cycle to next image
+      // Space: Cycle to next image (unless focused on an interactive control that uses Space)
       if (e.code === 'Space') {
+        const role = targetEl?.getAttribute('role');
+        if (
+          targetEl instanceof HTMLButtonElement ||
+          targetEl instanceof HTMLAnchorElement ||
+          targetEl?.tagName === 'SUMMARY' ||
+          role === 'button' ||
+          role === 'radio' ||
+          role === 'switch' ||
+          role === 'tab' ||
+          role === 'menuitem'
+        ) {
+          return;
+        }
         e.preventDefault();
         this.nextImage();
+        return;
+      }
+
+      // P: Pause / Resume particles
+      if ((e.key === 'p' || e.key === 'P') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        this.togglePauseParticles();
         return;
       }
 

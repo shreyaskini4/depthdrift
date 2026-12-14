@@ -38,12 +38,17 @@
     <div id="app">
       <!-- 3D WebGL / Particle Canvas Layer -->
       <div id="canvas-container" class="layer canvas-layer">
-        <canvas id="particle-canvas"></canvas>
+        <canvas
+          id="particle-canvas"
+          role="application"
+          tabindex="0"
+          aria-label="Interactive 3D particle depth canvas. Use arrow keys to pan when zoomed, plus and minus to zoom, 0 to reset view, and P to pause or resume."
+        ></canvas>
       </div>
 
       <!-- 2D HUD / Overlays Canvas Layer -->
-      <div id="overlay-container" class="layer overlay-layer">
-        <canvas id="overlay-canvas"></canvas>
+      <div id="overlay-container" class="layer overlay-layer" aria-hidden="true">
+        <canvas id="overlay-canvas" aria-hidden="true"></canvas>
       </div>
 
       <!-- Semantic UI Layer (Floating controls, HUD, drawer, modals) -->

@@ -237,6 +237,11 @@ export interface DepthProgressEvent {
   stage: 'downloading' | 'compiling' | 'inferring' | 'ready';
   progress: number; // 0..100
   message?: string;
+  loaded?: number;
+  total?: number;
+  modelName?: string;
+  fromCache?: boolean;
+  provider?: 'webgpu' | 'wasm' | 'heuristic';
 }
 
 export type DepthModelId = 'v2-small' | 'v3-small';
@@ -372,6 +377,8 @@ export interface ParticleEngine {
   hitDriftBar(x: number, y: number): boolean;
   setDriftDragging?(dragging: boolean): void;
   render(t?: number): EngineRenderState;
+  setPaused?(paused: boolean): void;
+  isPaused?(): boolean;
   getRenderState(): EngineRenderState;
   measureImageCenter?(): { cx: number; cy: number; offsetPx: [number, number] };
   getCenteringDiagnostics?(): Record<string, unknown>;

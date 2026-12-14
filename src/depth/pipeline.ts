@@ -156,6 +156,8 @@ export class ONNXModelPipeline implements ModelPipeline {
   private activeWeightTag: string = 'q8';
   private ready: boolean = false;
   private preferWebGPU: boolean = true;
+  private lastLoadedFromCache: boolean = false;
+  private lastModelDisplayName: string = '';
 
   constructor(
     config: ModelConfig = DEPTH_ANYTHING_V2_CONFIG,
@@ -204,11 +206,17 @@ export class ONNXModelPipeline implements ModelPipeline {
     weightLabel: string,
     onProgress?: (event: DepthProgressEvent) => void
   ): Promise<ort.InferenceSession> {
+    const modelDisplayName = `${this.name} (${weightLabel.toLowerCase()})`;
+    this.lastModelDisplayName = modelDisplayName;
+    let loadedFromCache = false;
+
     if (onProgress) {
       onProgress({
         stage: 'downloading',
-        progress: 10,
-        message: `Loading ${this.name} (${weightLabel} ${targetProvider.toUpperCase()})...`,
+        progress: 0,
+        modelName: modelDisplayName,
+        provider: targetProvider,
+        message: `Preparing ${modelDisplayName}...`,
       });
     }
 
@@ -216,11 +224,21 @@ export class ONNXModelPipeline implements ModelPipeline {
     const { modelBuffer, externalData } = await this.cacheManager.getModelWithExternalData(
       modelUrl,
       (dl) => {
+        if (dl.fromCache) {
+          loadedFromCache = true;
+        }
         if (onProgress) {
           onProgress({
             stage: 'downloading',
-            progress: Math.min(85, Math.round(dl.percent * 0.85)),
-            message: `Downloading ${weightLabel} weights (${Math.round(dl.loaded / (1024 * 1024))} MB)...`,
+            progress: dl.fromCache ? 100 : Math.min(85, Math.round(dl.percent * 0.85)),
+            loaded: dl.loaded,
+            total: dl.total,
+            modelName: modelDisplayName,
+            fromCache: dl.fromCache,
+            provider: targetProvider,
+            message: dl.fromCache
+              ? `Loaded ${modelDisplayName} from cache`
+              : `Downloading ${modelDisplayName}...`,
           });
         }
       },
@@ -228,10 +246,15 @@ export class ONNXModelPipeline implements ModelPipeline {
       expectExternalData
     );
 
+    this.lastLoadedFromCache = loadedFromCache;
+
     if (onProgress) {
       onProgress({
         stage: 'compiling',
         progress: 90,
+        modelName: modelDisplayName,
+        fromCache: loadedFromCache,
+        provider: targetProvider,
         message: `Compiling ONNX session with ${targetProvider.toUpperCase()} provider...`,
       });
     }
@@ -287,7 +310,14 @@ export class ONNXModelPipeline implements ModelPipeline {
   public async init(onProgress?: (event: DepthProgressEvent) => void): Promise<void> {
     if (this.isReady) {
       if (onProgress) {
-        onProgress({ stage: 'ready', progress: 100, message: `${this.name} already initialized.` });
+        onProgress({
+          stage: 'ready',
+          progress: 100,
+          modelName: this.lastModelDisplayName || this.name,
+          fromCache: this.lastLoadedFromCache,
+          provider: this.activeProvider,
+          message: `${this.name} already initialized.`,
+        });
       }
       return;
     }
@@ -305,6 +335,9 @@ export class ONNXModelPipeline implements ModelPipeline {
           onProgress({
             stage: 'ready',
             progress: 100,
+            modelName: this.lastModelDisplayName || `${this.name} (${this.activeWeightTag.toLowerCase()})`,
+            fromCache: this.lastLoadedFromCache,
+            provider: 'webgpu',
             message: `${this.name} initialized with WebGPU (${this.activeWeightTag.toUpperCase()}).`,
           });
         }
@@ -324,6 +357,9 @@ export class ONNXModelPipeline implements ModelPipeline {
         onProgress({
           stage: 'ready',
           progress: 100,
+          modelName: this.lastModelDisplayName || `${this.name} (${this.activeWeightTag.toLowerCase()})`,
+          fromCache: this.lastLoadedFromCache,
+          provider: 'wasm',
           message: `${this.name} initialized with WASM provider (Q8).`,
         });
       }
@@ -513,6 +549,7 @@ export class HeuristicModelPipeline implements ModelPipeline {
       onProgress({
         stage: 'ready',
         progress: 100,
+        provider: 'heuristic',
         message: 'Procedural heuristic depth pipeline active (offline fallback).',
       });
     }
@@ -592,6 +629,7 @@ export class CompositeModelPipeline implements ModelPipeline {
 
   public async init(onProgress?: (event: DepthProgressEvent) => void): Promise<void> {
     let initialized = false;
+    let lastError: unknown = null;
 
     for (const pipeline of this.candidates) {
       try {
@@ -602,6 +640,7 @@ export class CompositeModelPipeline implements ModelPipeline {
         console.log(`[CompositePipeline] Successfully initialized ${pipeline.name} [provider: ${pipeline.provider}].`);
         break;
       } catch (candidateErr) {
+        lastError = candidateErr;
         console.warn(
           `[CompositePipeline] Candidate ${pipeline.name} failed initialization:`,
           candidateErr
@@ -610,18 +649,9 @@ export class CompositeModelPipeline implements ModelPipeline {
     }
 
     if (!initialized) {
-      console.warn(
-        '[CompositePipeline] All remote models failed to initialize. Falling back to heuristic procedural mode.'
-      );
-      await this.fallbackPipeline.init(onProgress);
-      this.activePipeline = this.fallbackPipeline;
-      if (onProgress) {
-        onProgress({
-          stage: 'ready',
-          progress: 100,
-          message: 'Offline fallback mode active: Procedural depth estimation enabled.',
-        });
-      }
+      throw lastError instanceof Error
+        ? lastError
+        : new Error('Failed to download or initialize depth model.');
     }
   }
 

@@ -43,6 +43,7 @@ export interface FloatingControlsOptions {
   onExport: () => void;
   onToggleRecordVideo: () => void;
   onToggleHandTool?: () => void;
+  onTogglePause?: () => void;
   onZoomIn?: () => void;
   onZoomOut?: () => void;
   onZoomReset?: () => void;
@@ -110,6 +111,7 @@ export class FloatingControls {
   private currentColorMode: ColorMode = 'TRUE';
   private currentZoom: number = 1.0;
   private isRecording: boolean = false;
+  private isPaused: boolean = false;
   private isHandToolActive: boolean = false;
   private recordingDurationText: string = '00:00';
   private isOverlaysPopoverOpen: boolean = false;
@@ -521,6 +523,19 @@ export class FloatingControls {
     }
   }
 
+  public setPausedState(paused: boolean): void {
+    this.isPaused = paused;
+    const pauseBtn = this.container.querySelector<HTMLButtonElement>('.btn-pause-particles');
+    if (pauseBtn) {
+      pauseBtn.classList.toggle('active', paused);
+      pauseBtn.setAttribute('aria-pressed', paused ? 'true' : 'false');
+      const label = paused ? 'Resume particles (P)' : 'Pause particles (P)';
+      pauseBtn.setAttribute('aria-label', label);
+      pauseBtn.setAttribute('title', label);
+      pauseBtn.innerHTML = paused ? ICONS.play : ICONS.pause;
+    }
+  }
+
   public render(): void {
     const isAnyActive = this.isAnyOverlayActive();
 
@@ -536,6 +551,7 @@ export class FloatingControls {
           >
             <div class="drift-dir-group" role="radiogroup" aria-label="Drift Direction">
               <button 
+                type="button"
                 class="drift-dir-btn ${Math.round(this.currentDrift.angleDeg) === 180 ? 'active' : ''}" 
                 data-angle="180" 
                 role="radio" 
@@ -546,6 +562,7 @@ export class FloatingControls {
                 ${ICONS.arrowLeft}
               </button>
               <button 
+                type="button"
                 class="drift-dir-btn ${Math.round(this.currentDrift.angleDeg) === 90 ? 'active' : ''}" 
                 data-angle="90" 
                 role="radio" 
@@ -556,6 +573,7 @@ export class FloatingControls {
                 ${ICONS.arrowUp}
               </button>
               <button 
+                type="button"
                 class="drift-dir-btn ${Math.round(this.currentDrift.angleDeg) === 270 ? 'active' : ''}" 
                 data-angle="270" 
                 role="radio" 
@@ -566,6 +584,7 @@ export class FloatingControls {
                 ${ICONS.arrowDown}
               </button>
               <button 
+                type="button"
                 class="drift-dir-btn ${Math.round(this.currentDrift.angleDeg) === 0 ? 'active' : ''}" 
                 data-angle="0" 
                 role="radio" 
@@ -621,7 +640,7 @@ export class FloatingControls {
           >
             <div class="popover-header">
               <span class="popover-title">HUD Overlays</span>
-              <button class="popover-close-btn" aria-label="Close Overlays Popover" title="Close">
+              <button type="button" class="popover-close-btn" aria-label="Close Overlays Popover" title="Close">
                 ${ICONS.close}
               </button>
             </div>
@@ -630,10 +649,12 @@ export class FloatingControls {
                 const isActive = !!this.overlaySettings.active[ov.name];
                 return `
                   <button 
+                    type="button"
                     class="popover-overlay-pill ${isActive ? 'is-on active' : ''}" 
                     data-overlay="${ov.name}"
                     role="switch"
                     aria-checked="${isActive ? 'true' : 'false'}"
+                    aria-label="Toggle ${ov.label} overlay"
                     title="Toggle ${ov.label} overlay"
                   >
                     <span class="indicator-dot" aria-hidden="true"></span>
@@ -653,10 +674,12 @@ export class FloatingControls {
                   const isActive = m.name === this.currentMode;
                   return `
                     <button 
+                      type="button"
                       class="mode-pill ${isActive ? 'active' : ''}" 
                       data-mode="${m.name}"
                       role="radio"
                       aria-checked="${isActive}"
+                      aria-label="${m.label} mode (shortcut ${m.shortcut})"
                       title="Switch to ${m.label} mode (${m.shortcut})"
                     >
                       <span class="mode-text">${m.label}</span>
@@ -670,6 +693,7 @@ export class FloatingControls {
 
               <!-- Overlays Popover Trigger Button -->
               <button 
+                type="button"
                 class="dock-overlays-btn ${isAnyActive ? 'has-active' : ''} ${this.isOverlaysPopoverOpen ? 'popover-open' : ''}" 
                 aria-haspopup="dialog"
                 aria-expanded="${this.isOverlaysPopoverOpen}"
@@ -683,6 +707,7 @@ export class FloatingControls {
 
               <!-- Looks Popover Trigger Button -->
               <button 
+                type="button"
                 class="dock-looks-btn" 
                 aria-haspopup="dialog"
                 aria-expanded="false"
@@ -695,6 +720,7 @@ export class FloatingControls {
 
               <!-- Audio Popover Trigger Button -->
               <button 
+                type="button"
                 class="dock-audio-btn" 
                 aria-haspopup="dialog"
                 aria-expanded="false"
@@ -714,6 +740,7 @@ export class FloatingControls {
                   const isActive = p.name === this.currentColorMode;
                   return `
                     <button 
+                      type="button"
                       class="palette-swatch-btn ${isActive ? 'active' : ''}" 
                       data-color="${p.name}" 
                       role="radio" 
@@ -735,14 +762,14 @@ export class FloatingControls {
           <div class="floating-actions-dock glassmorphic-panel" role="toolbar" aria-label="Zoom and Quick Actions">
             <!-- Zoom Controls Group -->
             <div class="zoom-group" role="group" aria-label="Zoom Controls">
-              <button class="action-icon-btn btn-zoom btn-zoom-out" aria-label="Zoom Out (-)" title="Zoom Out (-)">
+              <button type="button" class="action-icon-btn btn-zoom btn-zoom-out" aria-label="Zoom Out (-)" title="Zoom Out (-)">
                 ${ICONS.minus}
               </button>
               <button type="button" class="zoom-val-text" aria-label="Reset zoom to 100% (0)" title="Reset zoom to 100% (0)">${Math.round(this.currentZoom * 100)}%</button>
-              <button class="action-icon-btn btn-zoom btn-zoom-reset" aria-label="Reset View (0)" title="Reset View (0)">
+              <button type="button" class="action-icon-btn btn-zoom btn-zoom-reset" aria-label="Reset View (0)" title="Reset View (0)">
                 ${ICONS.refresh}
               </button>
-              <button class="action-icon-btn btn-zoom btn-zoom-in" aria-label="Zoom In (+)" title="Zoom In (+)">
+              <button type="button" class="action-icon-btn btn-zoom btn-zoom-in" aria-label="Zoom In (+)" title="Zoom In (+)">
                 ${ICONS.plus}
               </button>
             </div>
@@ -751,7 +778,17 @@ export class FloatingControls {
 
             <!-- Actions Controls Group -->
             <div class="actions-group" role="toolbar" aria-label="Quick Actions">
+              <button
+                type="button"
+                class="action-icon-btn btn-pause-particles ${this.isPaused ? 'active' : ''}"
+                aria-label="${this.isPaused ? 'Resume particles (P)' : 'Pause particles (P)'}"
+                title="${this.isPaused ? 'Resume particles (P)' : 'Pause particles (P)'}"
+                aria-pressed="${this.isPaused}"
+              >
+                ${this.isPaused ? ICONS.play : ICONS.pause}
+              </button>
               <button 
+                type="button"
                 class="action-icon-btn btn-hand ${this.isHandToolActive ? 'active' : ''}" 
                 style="${this.currentZoom > 1.01 ? '' : 'display: none;'}"
                 aria-label="Hand Tool - Pan View (H)" 
@@ -761,6 +798,7 @@ export class FloatingControls {
                 ${ICONS.hand}
               </button>
               <button 
+                type="button"
                 class="action-icon-btn btn-record ${this.isRecording ? 'is-recording' : ''}" 
                 aria-label="${this.isRecording ? 'Stop Recording Video' : 'Record Video Loop (R)'}" 
                 title="${this.isRecording ? 'Stop Recording Video' : 'Record Video Loop (R)'}"
@@ -768,10 +806,11 @@ export class FloatingControls {
                 ${this.isRecording ? ICONS.stop : ICONS.video}
                 ${this.isRecording ? `<span class="rec-timer-inline">REC ${this.recordingDurationText}</span>` : ''}
               </button>
-              <button class="action-icon-btn btn-export" aria-label="Export Snapshot (S)" title="Export High-Res Snapshot (S)">
+              <button type="button" class="action-icon-btn btn-export" aria-label="Export Snapshot (S)" title="Export High-Res Snapshot (S)">
                 ${ICONS.camera}
               </button>
               <button
+                type="button"
                 class="action-icon-btn btn-export-panel"
                 aria-haspopup="dialog"
                 aria-expanded="false"
@@ -780,10 +819,10 @@ export class FloatingControls {
               >
                 ${ICONS.download}
               </button>
-              <button class="action-icon-btn btn-settings" aria-label="Settings Drawer (O)" title="Open Settings (O)">
+              <button type="button" class="action-icon-btn btn-settings" aria-label="Settings Drawer (O)" title="Open Settings (O)">
                 ${ICONS.settings}
               </button>
-              <button class="action-icon-btn btn-credits" aria-label="Credits & Licenses (C)" title="Credits & Licenses (C)">
+              <button type="button" class="action-icon-btn btn-credits" aria-label="Credits & Licenses (C)" title="Credits & Licenses (C)">
                 ${ICONS.info}
               </button>
             </div>
@@ -1063,6 +1102,9 @@ export class FloatingControls {
     });
 
     // Action Buttons
+    const pauseBtn = this.container.querySelector('.btn-pause-particles');
+    pauseBtn?.addEventListener('click', () => this.options.onTogglePause?.());
+
     const handBtn = this.container.querySelector('.btn-hand');
     handBtn?.addEventListener('click', () => this.options.onToggleHandTool?.());
 

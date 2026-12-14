@@ -159,6 +159,13 @@ export class AudioPanel {
             `;
           }).join('')}
         </div>
+        <p class="audio-source-hint">
+          ${
+            state.source === 'mic'
+              ? 'Microphone active — select Off to stop mic.'
+              : 'Selecting Mic will ask for browser microphone permission.'
+          }
+        </p>
       </div>
 
       ${
